@@ -24,8 +24,14 @@ Trạng thái: SPEC là nguồn sự thật về hành vi. Code phải khớp SP
 - Single Postgres instance, extension TimescaleDB. `measurements` là hypertable (chunk 7 ngày);
   các bảng quan hệ khác là bảng thường.
 - Go API một tiến trình: HTTP server (Gin/chi) + MQTT client + (Phase 2) alert engine.
-- RLS: mọi request có tenant context set `SET LOCAL app.tenant_id` trong transaction; policy
-  `USING (tenant_id = current_setting('app.tenant_id')::bigint)`.
+- RLS: mọi request có tenant context set `SET LOCAL app.tenant_id` trong transaction. Policy
+  có cả `USING` và `WITH CHECK` (`tenant_id = current_setting('app.tenant_id', true)::bigint`)
+  — thiếu `WITH CHECK` thì INSERT không bị chặn. Fail-closed: chưa set → NULL → không row nào
+  đọc/ghi được.
+- Hai role Postgres: `iotcms` = owner, chỉ chạy migrations; `iotcms_app` = role runtime của
+  Go API (`DATABASE_URL` lúc chạy). `FORCE ROW LEVEL SECURITY` bật trên mọi bảng nên role
+  runtime phải khác owner. Continuous aggregate `measurements_1h` có policy riêng (matview
+  không kế thừa RLS từ bảng cơ sở).
 - API style: REST + OpenAPI-first (`api/openapi/openapi.yaml` là contract; client 3 frontend sinh từ đó).
 
 ## 4. AuthN/AuthZ
@@ -35,7 +41,9 @@ Trạng thái: SPEC là nguồn sự thật về hành vi. Code phải khớp SP
 - Tenant tạo bằng tay (CLI/DB); không có self-signup ở v1. Cột `device_limit` trên tenants (chưa enforce ở v1, chuẩn bị cho billing).
 - Device: token riêng, phát hành khi tạo device (hiển thị đúng 1 lần) hoặc rotate.
   - Lưu SHA-256 hash, không lưu plaintext.
-  - MQTT auth: EMQX gọi `POST /internal/mqtt-auth` (nội bộ) → Go API verify token → cho phép/deny.
+  - MQTT authN: EMQX gọi `POST /internal/mqtt-auth` (nội bộ) → Go API verify token → allow/deny.
+  - MQTT authZ (ACL): EMQX gọi `POST /internal/mqtt-acl` (nội bộ) → Go API chặn device
+    publish/subscribe ngoài topic của chính nó. Chi tiết contract: SPEC §5.
 
 ## 5. API (Phase 1)
 
@@ -66,7 +74,56 @@ Base `/api/v1`. Auth bằng `Authorization: Bearer <JWT>` trừ ghi chú khác.
   - `GET /devices/:id/aggregate?metric_key=&from=&to=&interval=1h` — continuous aggregate (≤365 ngày).
 
 ### Internal (không expose ra ngoài compose network)
-- `POST /internal/mqtt-auth` — EMQX HTTP auth. Body: {clientid, username, password}. Response: {result: allow|deny}.
+
+Endpoint cho EMQX 5 HTTP authentication/authorization. Chỉ nằm trong network Docker Compose;
+không publish port, không qua reverse proxy public.
+
+`POST /internal/mqtt-auth` — xác thực device.
+
+Request do EMQX 5 gửi (`Content-Type: application/json`, header `Accept: application/json`):
+
+```json
+{
+  "clientid": "dev-123",
+  "username": "7:42",
+  "password": "<device token plaintext>",
+  "peerhost": "203.0.113.10",
+  "proto_name": "mqtt",
+  "proto_ver": 4,
+  "keepalive": 60,
+  "clean_start": true
+}
+```
+
+Quy ước định danh device:
+- `username` = `{tenant_id}:{device_id}`.
+- `password` = device token plaintext.
+- Go API: parse `username`, tra `device_tokens.token_hash = SHA-256(password)` với
+  `revoked_at IS NULL`, join `devices` kiểm tra `devices.id` và `devices.tenant_id` khớp
+  username. Rotate token → set `revoked_at` cho hash cũ, device phải reconnect bằng token mới.
+- `clientid` không dùng để xác thực (chỉ log), vì device có thể đặt clientid tùy ý.
+
+Response: HTTP 200 + `{"result": "allow"}` hoặc `{"result": "deny"}`. Không dùng 4xx để
+biểu thị deny. Timeout mặc định của EMQX 5 là 5s, **fail-closed** (API không trả / lỗi
+⇒ deny). Go API phải trả lời nhanh, cache tra cứu token nếu cần.
+
+`POST /internal/mqtt-acl` — phân quyền topic. Cùng format request của EMQX authorization
+(`clientid`, `username`, `topic`, `action`, `payload` khi publish) và response
+`{"result": "allow"|"deny"|"stop"}`.
+
+Rule phân quyền:
+- Device (`username = {t}:{d}`): chỉ `publish` vào `tenants/{t}/devices/{d}/telemetry`;
+  chỉ `subscribe` `tenants/{t}/devices/{d}/cmd` và `tenants/{t}/devices/{d}/cmd/ack`.
+  Không cho subscribe/publish ra ngoài các topic đó (chống device đọc topic tenant khác
+  bằng wildcard).
+- Service account Go API (username khác, ví dụ `svc:{tenant_id}`): publish `tenants/{t}/devices/+/cmd`,
+  subscribe `tenants/{t}/devices/+/cmd/ack`.
+- ACL deny không tự động invalidate kết nối đang mở; revoke token thì disconnect session
+  qua EMQX API (Phase 2).
+
+Topic telemetry: `tenants/{tenant_id}/devices/{device_id}/telemetry`.
+Topic command: `tenants/{tenant_id}/devices/{device_id}/cmd` (API → device),
+ack: `tenants/{tenant_id}/devices/{device_id}/cmd/ack` (device → API).
 
 ## 6. Schema (migrations, golang-migrate)
 
@@ -77,7 +134,9 @@ Base `/api/v1`. Auth bằng `Authorization: Bearer <JWT>` trừ ghi chú khác.
   - compression sau 7 ngày, segmentby `tenant_id, device_id`, orderby `ts DESC`
   - retention 90 ngày (raw)
   - continuous aggregate `measurements_1h` (avg/min/max/count), refresh policy, retention 365 ngày
-- `0003_rls`: enable RLS + policy `tenant_id` cho mọi bảng có tenant_id.
+- `0003_rls`: tạo role `iotcms_app`, grant quyền DML cho role này, enable RLS + policy
+  `tenant_id` (USING + WITH CHECK) cho mọi bảng có tenant_id và cho `measurements_1h`,
+  bật FORCE ROW LEVEL SECURITY.
 - Mỗi migration có cặp up/down.
 
 ## 7. Alerting (Phase 2, schema có sẵn từ Phase 1)
@@ -96,7 +155,9 @@ Base `/api/v1`. Auth bằng `Authorization: Bearer <JWT>` trừ ghi chú khác.
 - Deploy: Docker Compose (prod + staging cùng hình). Services: timescale, migrate (one-shot), api, emqx, web.
   - Thứ tự: timescale healthy → migrate up → api → emqx → web.
 - CI: GitHub Actions, service container `timescale/timescaledb`, chạy migrate + test + build.
-- Env config: `DATABASE_URL`, `JWT_SECRET`, `MQTT_URL`, `HTTP_ADDR`, `PORT`. Secret không commit; `.env.example` có sẵn.
+- Env config: `DATABASE_URL` (dùng role `iotcms_app`), `MIGRATE_DATABASE_URL` (role `iotcms`
+  owner, cho service migrate), `JWT_SECRET`, `APP_DB_PASSWORD`, `MQTT_URL`, `HTTP_ADDR`, `PORT`.
+  Secret không commit; `.env.example` có sẵn.
 - Verify: `make verify` chạy integration test với DB thật (testcontainers/CI service) + smoke test end-to-end.
 
 ## 10. Nghĩa vụ kiểm chứng (verify)
