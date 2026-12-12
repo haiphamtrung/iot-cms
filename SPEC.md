@@ -164,8 +164,25 @@ ack: `tenants/{tenant_id}/devices/{device_id}/cmd/ack` (device → API).
 
 Mọi thay đổi hành vi API/schema phải:
 1. Update SPEC.md + GLOSSARY.md nếu chạm thuật ngữ.
-2. Test tự động (unit/integration) cover case mới.
+2. Test tự động cover case mới (bảng layer bên dưới).
 3. Chạy `make test` + `make verify` xanh.
 4. CHANGELOG.md mục [Unreleased] trước khi commit; commit → tag khi release.
 
 Quy ước commit/tag: `git -c user.email=... -c user.name=...`, tag semver `vX.Y.Z`.
+
+### 10.1 Test plan
+
+| Layer | Nội dung | Cách chạy | Khi nào |
+|---|---|---|---|
+| Unit | Logic không cần DB: parse username `{t}:{d}`, match topic pattern, JWT sign/verify | `go test ./...` (mặc định, không cần tag) | CI mọi push, `make test` |
+| Integration | RLS + `/internal/mqtt-auth` + `/internal/mqtt-acl` + repo queries | `go test -tags integration ./...` với **testcontainers** TimescaleDB (hoặc CI service container) | CI + `make verify` |
+| E2E smoke | Compose đầy đủ (EMQX wiring thật): connect token đúng/sai, publish đúng/sai topic | script trong `make verify` | local/staging, không bắt buộc CI |
+
+- Test RLS **phải** dùng Postgres thật + role `iotcms_app`; không mock DB vì RLS là hành vi
+  của Postgres. Case bắt buộc: cô lập đọc/ghi theo tenant, INSERT `tenant_id` lạ bị
+  `WITH CHECK` reject, **quên set `app.tenant_id` ⇒ fail-closed**, `measurements_1h`
+  chỉ thấy bucket tenant mình.
+- Test callback dùng `httptest`: gửi đúng body EMQX 5 theo SPEC §5, assert 200 +
+  `{"result": "allow"|"deny"}`; DB phía sau vẫn là Postgres testcontainers (không mock).
+- Build tag `integration` cho test cần container, để `make test` (unit thuần) chạy nhanh
+  không cần Docker.

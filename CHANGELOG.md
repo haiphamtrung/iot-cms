@@ -16,6 +16,8 @@
 - ADR-0003 + ADR-0005 chi tiết: `docs/adr/0003-rls-and-mqtt-auth.md`.
 
 ### Added
+- SPEC §10.1 test plan: 3 layer (unit / integration testcontainers / E2E smoke compose),
+  build tag `integration`; acceptance bắt buộc cho RLS + auth/ACL callback.
 - Repo skeleton: SPEC.md, GLOSSARY.md, cấu trúc monorepo (api, web, android, ios, deploy).
 - Migrations golang-migrate: 0001 init schema, 0002 TimescaleDB hypertable + policies, 0003 RLS.
 - Docker Compose: timescale, migrate (one-shot), api, emqx, web.
