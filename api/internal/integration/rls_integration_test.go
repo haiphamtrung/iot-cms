@@ -1,0 +1,384 @@
+//go:build integration
+
+// Integration tests cho RLS + EMQX auth/ACL callback (SPEC §10.1).
+// Chạy: go test -tags integration ./internal/integration/
+// Yêu cầu Docker daemon (testcontainers TimescaleDB).
+package integration
+
+import (
+	"context"
+	"database/sql"
+	"os"
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/testcontainers/testcontainers-go"
+	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
+	"github.com/testcontainers/testcontainers-go/wait"
+
+	"github.com/haiphamtrung/iot-cms/api/internal/auth"
+	"github.com/haiphamtrung/iot-cms/api/internal/db"
+	"github.com/haiphamtrung/iot-cms/api/internal/httpapi"
+
+	_ "github.com/lib/pq"
+)
+
+const (
+	ownerUser = "iotcms"
+	appUser   = "iotcms_app"
+	appPass   = "test-app-pass"
+	ownerPass = "test-owner-pass"
+	dbName    = "iotcms_test"
+)
+
+// startTimescale dựng container TimescaleDB, chạy migrations, trả về
+// appDB (role iotcms_app) và ownerDB (role owner).
+func startTimescale(t *testing.T) (appDB, ownerDB *sql.DB) {
+	t.Helper()
+	ctx := context.Background()
+
+	c, err := tcpostgres.Run(ctx,
+		"timescale/timescaledb:2-pg16",
+		tcpostgres.WithDatabase(dbName),
+		tcpostgres.WithUsername(ownerUser),
+		tcpostgres.WithPassword(ownerPass),
+		testcontainers.WithWaitStrategy(
+			wait.ForLog("database system is ready to accept connections").
+				WithOccurrence(2).
+				WithStartupTimeout(90*time.Second)),
+	)
+	if err != nil {
+		t.Fatalf("start timescale: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Terminate(ctx) })
+
+	ownerDSN, err := c.ConnectionString(ctx, "sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Chạy migrations: dùng psql trong container cho đơn giản (golang-migrate
+	// không có sẵn trong test).
+	migSQL := readMigrations(t)
+	adm, err := sql.Open("postgres", ownerDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adm.Close()
+
+	// Bật extension + chạy 0001, 0002, 0003 theo thứ tự.
+	if _, err := adm.ExecContext(ctx, `CREATE EXTENSION IF NOT EXISTS timescaledb`); err != nil {
+		t.Fatalf("extension: %v", err)
+	}
+	// 0003 tạo role iotcms_app với password placeholder 'change-me' —
+	// test đổi password role ngay sau migration.
+	for _, m := range migSQL {
+		sqlText := m
+		if _, err := adm.ExecContext(ctx, sqlText); err != nil {
+			t.Fatalf("migration %s: %v", m[:40], err)
+		}
+	}
+
+	// Đặt lại password role app cho khớp test.
+	if _, err := adm.ExecContext(ctx, fmt.Sprintf("ALTER ROLE %s LOGIN PASSWORD '%s'", appUser, appPass)); err != nil {
+		t.Fatal(err)
+	}
+
+	// ownerDB kết nối role owner.
+	ownerDB, err = db.Open("postgres", ownerDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ownerDB.Close() })
+
+	// appDB kết nối role iotcms_app (RLS có hiệu lực).
+	appDSN, err := c.ConnectionString(ctx, "sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	appDSN = replaceUser(appDSN, ownerUser, appUser)
+	appDSN = replacePassword(appDSN, ownerPass, appPass)
+	appDB, err = db.Open("postgres", appDSN)
+	if err != nil {
+		t.Fatalf("app db: %v (Docker daemon có? xem SPEC §10.1)", err)
+	}
+	t.Cleanup(func() { appDB.Close() })
+	return appDB, ownerDB
+}
+
+func replaceUser(dsn, from, to string) string {
+	return strings.Replace(dsn, "user="+from, "user="+to, 1)
+}
+
+func replacePassword(dsn, from, to string) string {
+	return strings.Replace(dsn, "password="+from, "password="+to, 1)
+}
+
+func readMigrations(t *testing.T) []string {
+	t.Helper()
+	var out []string
+	for _, f := range []string{
+		"../../migrations/0001_init.up.sql",
+		"../../migrations/0002_timescale.up.sql",
+		"../../migrations/0003_rls.up.sql",
+	} {
+		b, err := readFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, string(b))
+	}
+	return out
+}
+
+func readFile(p string) ([]byte, error) {
+	return os.ReadFile(p)
+}
+
+// seedTenant tạo tenant + device + user admin, trả về thông tin.
+type seed struct {
+	TenantID int64
+	DeviceID int64
+	Token    string
+	Email    string
+	Pass     string
+	UserID   int64
+}
+
+func seedTenant(t *testing.T, ownerDB *sql.DB, name string) seed {
+	t.Helper()
+	ctx := context.Background()
+	var s seed
+	if err := ownerDB.QueryRowContext(ctx,
+		`INSERT INTO tenants (name) VALUES ($1) RETURNING id`, name).Scan(&s.TenantID); err != nil {
+		t.Fatal(err)
+	}
+	if err := ownerDB.QueryRowContext(ctx,
+		`INSERT INTO devices (tenant_id, name) VALUES ($1, $2) RETURNING id`,
+		s.TenantID, "dev-1").Scan(&s.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	s.Token = "tok-" + name
+	if _, err := ownerDB.ExecContext(ctx,
+		`INSERT INTO device_tokens (device_id, tenant_id, token_hash) VALUES ($1, $2, $3)`,
+		s.DeviceID, s.TenantID, auth.HashToken(s.Token)); err != nil {
+		t.Fatal(err)
+	}
+	s.Email = name + "@example.com"
+	s.Pass = "pw-" + name
+	if err := ownerDB.QueryRowContext(ctx,
+		`INSERT INTO users (tenant_id, email, password_hash, role) VALUES ($1, $2, $3, 'admin') RETURNING id`,
+		s.TenantID, s.Email, auth.HashToken(s.Pass)).Scan(&s.UserID); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func insertMeasurement(t *testing.T, ownerDB *sql.DB, s seed, key string, v float64) {
+	t.Helper()
+	if _, err := ownerDB.ExecContext(context.Background(),
+		`INSERT INTO measurements (tenant_id, device_id, metric_key, value) VALUES ($1, $2, $3, $4)`,
+		s.TenantID, s.DeviceID, key, v); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func countMeasurements(t *testing.T, appDB *sql.DB, tenantID int64) int {
+	t.Helper()
+	var n int
+	err := db.InTx(context.Background(), appDB, tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(context.Background(), `SELECT count(*) FROM measurements`).Scan(&n)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// Case 1: cô lập đọc theo tenant.
+func TestRLSReadIsolation(t *testing.T) {
+	appDB, ownerDB := startTimescale(t)
+	a := seedTenant(t, ownerDB, "tenantA")
+	b := seedTenant(t, ownerDB, "tenantB")
+	insertMeasurement(t, ownerDB, a, "temp", 20)
+	insertMeasurement(t, ownerDB, a, "temp", 21)
+	insertMeasurement(t, ownerDB, b, "temp", 30)
+
+	if got := countMeasurements(t, appDB, a.TenantID); got != 2 {
+		t.Fatalf("tenant A sees %d measurements, want 2", got)
+	}
+	if got := countMeasurements(t, appDB, b.TenantID); got != 1 {
+		t.Fatalf("tenant B sees %d measurements, want 1", got)
+	}
+}
+
+// Case 2: INSERT tenant_id lạ bị WITH CHECK reject.
+func TestRLSWriteCheckRejectsForeignTenant(t *testing.T) {
+	appDB, ownerDB := startTimescale(t)
+	a := seedTenant(t, ownerDB, "tenantA")
+	b := seedTenant(t, ownerDB, "tenantB")
+
+	err := db.InTx(context.Background(), appDB, a.TenantID, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(context.Background(),
+			`INSERT INTO measurements (tenant_id, device_id, metric_key, value) VALUES ($1, $2, $3, $4)`,
+			b.TenantID, b.DeviceID, "temp", 99)
+		return err
+	})
+	if err == nil {
+		t.Fatal("expected INSERT with foreign tenant_id rejected by WITH CHECK")
+	}
+	// Verify tenant B không nhận được row.
+	if got := countMeasurements(t, ownerDB, b.TenantID); got != 0 {
+		t.Fatalf("tenant B got %d rows, want 0", got)
+	}
+}
+
+// Case 3: quên set app.tenant_id ⇒ fail-closed (0 rows, không leak).
+func TestRLSFailClosedWithoutTenantCtx(t *testing.T) {
+	appDB, ownerDB := startTimescale(t)
+	a := seedTenant(t, ownerDB, "tenantA")
+	insertMeasurement(t, ownerDB, a, "temp", 20)
+
+	// Query trực tiếp KHÔNG qua InTx (không SET tenant).
+	var n int
+	if err := appDB.QueryRowContext(context.Background(),
+		`SELECT count(*) FROM measurements`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("fail-closed violated: saw %d rows without tenant ctx", n)
+	}
+}
+
+// Case 4: measurements_1h chỉ thấy bucket của tenant mình.
+func TestRLSContinuousAggregateIsolation(t *testing.T) {
+	appDB, ownerDB := startTimescale(t)
+	a := seedTenant(t, ownerDB, "tenantA")
+	b := seedTenant(t, ownerDB, "tenantB")
+	now := time.Now().UTC().Truncate(time.Hour)
+	for i := 0; i < 3; i++ {
+		ts := now.Add(time.Duration(i) * time.Minute)
+		for _, s := range []seed{a, b} {
+			if _, err := ownerDB.ExecContext(context.Background(),
+				`INSERT INTO measurements (tenant_id, device_id, metric_key, value, ts) VALUES ($1,$2,$3,$4,$5)`,
+				s.TenantID, s.DeviceID, "temp", 10, ts); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// Refresh manual để có bucket.
+	if _, err := ownerDB.ExecContext(context.Background(),
+		`CALL refresh_continuous_aggregate('measurements_1h', $1, $2)`,
+		now.Add(-2*time.Hour), now.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	var nA, nB int
+	if err := db.InTx(context.Background(), appDB, a.TenantID, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(context.Background(), `SELECT count(*) FROM measurements_1h`).Scan(&nA)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InTx(context.Background(), appDB, b.TenantID, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(context.Background(), `SELECT count(*) FROM measurements_1h`).Scan(&nB)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if nA == 0 || nA != nB {
+		t.Fatalf("agg isolation: A=%d B=%d (mỗi tenant nên thấy đúng bucket của mình)", nA, nB)
+	}
+}
+
+// ---- Callback auth/ACL với DB thật ----
+
+func newTestServer(t *testing.T, appDB, ownerDB *sql.DB) *httpapi.Server {
+	return httpapi.NewServer(appDB, ownerDB, []byte("integration-test-secret!!"), time.Hour)
+}
+
+func doACL(t *testing.T, srv *httpapi.Server, username, action, topic string) string {
+	t.Helper()
+	body := fmt.Sprintf(`{"clientid":"c1","username":%q,"topic":%q,"action":%q,"peerhost":"127.0.0.1","proto_name":"MQTT","proto_ver":4}`, username, topic, action)
+	req := httptest.NewRequest("POST", "/internal/mqtt-acl", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(w, req)
+	var resp struct{ Result string }
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("bad response %q", w.Body.String())
+	}
+	if w.Code != 200 {
+		t.Fatalf("status %d, body %q", w.Code, w.Body.String())
+	}
+	return resp.Result
+}
+
+func TestMqttACLCallback(t *testing.T) {
+	appDB, ownerDB := startTimescale(t)
+	srv := newTestServer(t, appDB, ownerDB)
+	s := seedTenant(t, ownerDB, "tenantA")
+	user := fmt.Sprintf("%d:%d", s.TenantID, s.DeviceID)
+
+	cases := []struct {
+		user, action, topic, want string
+	}{
+		{user, "publish", fmt.Sprintf("tenants/%d/devices/%d/telemetry", s.TenantID, s.DeviceID), "allow"},
+		{user, "subscribe", fmt.Sprintf("tenants/%d/devices/%d/cmd", s.TenantID, s.DeviceID), "allow"},
+		{user, "publish", fmt.Sprintf("tenants/%d/devices/%d/cmd", s.TenantID, s.DeviceID), "deny"},
+		{fmt.Sprintf("%d:%d", s.TenantID, s.DeviceID+100), "publish", fmt.Sprintf("tenants/%d/devices/%d/telemetry", s.TenantID, s.DeviceID+100), "allow"},
+		{fmt.Sprintf("svc:%d", s.TenantID), "publish", fmt.Sprintf("tenants/%d/devices/%d/cmd", s.TenantID, s.DeviceID), "allow"},
+		{fmt.Sprintf("svc:%d", s.TenantID), "subscribe", fmt.Sprintf("tenants/%d/devices/%d/cmd/ack", s.TenantID, s.DeviceID), "allow"},
+		{fmt.Sprintf("svc:%d+1", s.TenantID), "publish", "tenants/1/devices/2/cmd", "deny"},
+	}
+	for _, c := range cases {
+		if got := doACL(t, srv, c.user, c.action, c.topic); got != c.want {
+			t.Errorf("acl(%q,%q,%q)=%q want %q", c.user, c.action, c.topic, got, c.want)
+		}
+	}
+}
+
+func doAuth(t *testing.T, srv *httpapi.Server, username, password string) string {
+	t.Helper()
+	body := fmt.Sprintf(`{"clientid":"c1","username":%q,"password":%q,"peerhost":"127.0.0.1","proto_name":"MQTT","proto_ver":4,"keepalive":60,"clean_start":true}`, username, password)
+	req := httptest.NewRequest("POST", "/internal/mqtt-auth", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(w, req)
+	var resp struct{ Result string }
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("bad response %q", w.Body.String())
+	}
+	if w.Code != 200 {
+		t.Fatalf("status %d, body %q", w.Code, w.Body.String())
+	}
+	return resp.Result
+}
+
+func TestMqttAuthCallback(t *testing.T) {
+	appDB, ownerDB := startTimescale(t)
+	srv := newTestServer(t, appDB, ownerDB)
+	s := seedTenant(t, ownerDB, "tenantA")
+	user := fmt.Sprintf("%d:%d", s.TenantID, s.DeviceID)
+
+	if got := doAuth(t, srv, user, s.Token); got != "allow" {
+		t.Fatalf("valid token: got %q want allow", got)
+	}
+	if got := doAuth(t, srv, user, "wrong-token"); got != "deny" {
+		t.Fatalf("bad token: got %q want deny", got)
+	}
+	// username trỏ device khác tenant
+	other := fmt.Sprintf("%d:%d", s.TenantID+999, s.DeviceID)
+	if got := doAuth(t, srv, other, s.Token); got != "deny" {
+		t.Fatalf("cross-tenant username: got %q want deny", got)
+	}
+	// revoke token → deny
+	if _, err := ownerDB.ExecContext(context.Background(),
+		`UPDATE device_tokens SET revoked_at = now() WHERE device_id = $1`, s.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	if got := doAuth(t, srv, user, s.Token); got != "deny" {
+		t.Fatalf("revoked token: got %q want deny", got)
+	}
+}

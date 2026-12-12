@@ -33,9 +33,12 @@ jobs:
         run: |
           curl -sL https://github.com/golang-migrate/migrate/releases/download/v4.17.0/migrate.linux-amd64.tar.gz | tar xz
           ./migrate -path api/migrations -database "$DATABASE_URL" up
-      - name: test
+      - name: test (unit)
         working-directory: api
         run: go test ./...
+      - name: test (integration, RLS + MQTT callbacks)
+        working-directory: api
+        run: go test -tags integration ./internal/integration/
       - name: build
         working-directory: api
         run: go build ./...

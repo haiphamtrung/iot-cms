@@ -2,7 +2,10 @@ openapi: 3.0.3
 info:
   title: iot-cms API
   version: 0.1.0
-  description: Contract REST cho iot-cms. Client web/Android/iOS sinh từ file này. Hành vi: SPEC.md §5.
+  description: >-
+    Contract REST cho iot-cms. Client web/Android/iOS sinh từ file này. Hành vi: SPEC.md §5.
+    Lưu ý: các endpoint /internal/mqtt-auth và /internal/mqtt-acl KHÔNG nằm trong file này —
+    chúng là callback nội bộ EMQX -> Go API (SPEC §5), không phải public API.
 servers:
   - url: /api/v1
 paths:

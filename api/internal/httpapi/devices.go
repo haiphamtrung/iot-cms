@@ -1,0 +1,328 @@
+// Package httpapi: REST handlers Phase 1 (SPEC §5).
+package httpapi
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/haiphamtrung/iot-cms/api/internal/auth"
+)
+
+type Server struct {
+	appDB     *sql.DB // role iotcms_app (RLS)
+	ownerDB   *sql.DB // role owner — chỉ dùng cho login query + internal MQTT auth/ACL (không tenant ctx)
+	jwtSecret []byte
+	jwtTTL    time.Duration
+}
+
+func NewServer(appDB, ownerDB *sql.DB, jwtSecret []byte, jwtTTL time.Duration) *Server {
+	return &Server{appDB: appDB, ownerDB: ownerDB, jwtSecret: jwtSecret, jwtTTL: jwtTTL}
+}
+
+func (s *Server) Routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	})
+	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
+
+	// Devices (JWT bắt buộc)
+	mux.HandleFunc("GET /api/v1/devices", s.authed(s.listDevices))
+	mux.HandleFunc("POST /api/v1/devices", s.adminOnly(s.createDevice))
+	mux.HandleFunc("GET /api/v1/devices/{id}", s.authed(s.getDevice))
+	mux.HandleFunc("PATCH /api/v1/devices/{id}", s.adminOnly(s.patchDevice))
+	mux.HandleFunc("DELETE /api/v1/devices/{id}", s.adminOnly(s.deleteDevice))
+	mux.HandleFunc("POST /api/v1/devices/{id}/rotate-token", s.adminOnly(s.rotateToken))
+
+	// Telemetry query
+	mux.HandleFunc("GET /api/v1/devices/{id}/measurements", s.authed(s.listMeasurements))
+
+	// Internal: EMQX callbacks (SPEC §5) — không JWT, chỉ nằm trong compose network
+	mux.HandleFunc("POST /internal/mqtt-auth", s.handleMqttAuth)
+	mux.HandleFunc("POST /internal/mqtt-acl", s.handleMqttACL)
+	return mux
+}
+
+// ---- middleware ----
+
+type ctxKey int
+
+const claimsKey ctxKey = 0
+
+func (s *Server) authed(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		claims, err := s.claimsFrom(r)
+		if err != nil {
+			writeError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), claimsKey, claims)))
+	}
+}
+
+func (s *Server) adminOnly(next http.HandlerFunc) http.HandlerFunc {
+	return s.authed(func(w http.ResponseWriter, r *http.Request) {
+		if claimsFrom(r).Role != "admin" {
+			writeError(w, http.StatusForbidden, "admin required")
+			return
+		}
+		next(w, r)
+	})
+}
+
+func (s *Server) claimsFrom(r *http.Request) (auth.Claims, error) {
+	h := r.Header.Get("Authorization")
+	if !strings.HasPrefix(h, "Bearer ") {
+		return auth.Claims{}, auth.ErrInvalidToken
+	}
+	return auth.VerifyJWT(s.jwtSecret, strings.TrimPrefix(h, "Bearer "))
+}
+
+func claimsFrom(r *http.Request) auth.Claims {
+	c, _ := r.Context().Value(claimsKey).(auth.Claims)
+	return c
+}
+
+// ---- devices ----
+
+func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := s.appDB.QueryContext(r.Context(),
+		`SELECT id, name, created_at FROM devices ORDER BY id LIMIT $1 OFFSET $2`, limit, offset)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	defer rows.Close()
+	type dev struct {
+		ID        int64     `json:"id"`
+		Name      string    `json:"name"`
+		CreatedAt time.Time `json:"created_at"`
+	}
+	out := []dev{}
+	for rows.Next() {
+		var d dev
+		if err := rows.Scan(&d.ID, &d.Name, &d.CreatedAt); err == nil {
+			out = append(out, d)
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) createDevice(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
+		writeError(w, http.StatusBadRequest, "name required")
+		return
+	}
+	claims := claimsFrom(r)
+	token, err := auth.GenerateDeviceToken(cryptoRand{})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "token error")
+		return
+	}
+	var id int64
+	var createdAt time.Time
+	err = withTenant(r.Context(), s.appDB, claims.TenantID, func(q queryer) error {
+		return q.QueryRowContext(r.Context(),
+			`INSERT INTO devices (tenant_id, name) VALUES ($1, $2) RETURNING id, created_at`,
+			claims.TenantID, req.Name).Scan(&id, &createdAt)
+	})
+	if err != nil {
+		writeError(w, http.StatusConflict, "device create failed (name conflict?)")
+		return
+	}
+	if err := insertDeviceToken(r.Context(), s.appDB, claims.TenantID, id, token); err != nil {
+		writeError(w, http.StatusInternalServerError, "token save failed")
+		return
+	}
+	// token plaintext chỉ trả đúng 1 lần (SPEC §4)
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "name": req.Name, "token": token, "created_at": createdAt})
+}
+
+func (s *Server) getDevice(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad id")
+		return
+	}
+	var name string
+	var createdAt time.Time
+	err = withTenant(r.Context(), s.appDB, claimsFrom(r).TenantID, func(q queryer) error {
+		return q.QueryRowContext(r.Context(),
+			`SELECT name, created_at FROM devices WHERE id = $1`, id).Scan(&name, &createdAt)
+	})
+	if err != nil {
+		writeError(w, http.StatusNotFound, "device not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "name": name, "created_at": createdAt})
+}
+
+func (s *Server) patchDevice(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
+		writeError(w, http.StatusBadRequest, "name required")
+		return
+	}
+	err := withTenant(r.Context(), s.appDB, claimsFrom(r).TenantID, func(q queryer) error {
+		res, err := q.ExecContext(r.Context(), `UPDATE devices SET name = $1 WHERE id = $2`, req.Name, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return sql.ErrNoRows
+		}
+		return nil
+	})
+	if err != nil {
+		writeError(w, http.StatusNotFound, "device not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "name": req.Name})
+}
+
+func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	err := withTenant(r.Context(), s.appDB, claimsFrom(r).TenantID, func(q queryer) error {
+		res, err := q.ExecContext(r.Context(), `DELETE FROM devices WHERE id = $1`, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return sql.ErrNoRows
+		}
+		return nil
+	})
+	if err != nil {
+		writeError(w, http.StatusNotFound, "device not found")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) rotateToken(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	claims := claimsFrom(r)
+	// device phải thuộc tenant (RLS check qua SELECT trước)
+	var exists bool
+	err := withTenant(r.Context(), s.appDB, claims.TenantID, func(q queryer) error {
+		return q.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM devices WHERE id = $1)`, id).Scan(&exists)
+	})
+	if err != nil || !exists {
+		writeError(w, http.StatusNotFound, "device not found")
+		return
+	}
+	token, err := auth.GenerateDeviceToken(cryptoRand{})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "token error")
+		return
+	}
+	err = withTenant(r.Context(), s.appDB, claims.TenantID, func(q queryer) error {
+		// revoke hash hiện hữu
+		if _, err := q.ExecContext(r.Context(),
+			`UPDATE device_tokens SET revoked_at = now() WHERE device_id = $1 AND revoked_at IS NULL`, id); err != nil {
+			return err
+		}
+		_, err := q.ExecContext(r.Context(),
+			`INSERT INTO device_tokens (device_id, tenant_id, token_hash) VALUES ($1, $2, $3)`,
+			id, claims.TenantID, auth.HashToken(token))
+		return err
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "rotate failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"token": token})
+}
+
+func insertDeviceToken(ctx context.Context, q queryer, tenantID, deviceID int64, token string) error {
+	_, err := q.ExecContext(ctx,
+		`INSERT INTO device_tokens (device_id, tenant_id, token_hash) VALUES ($1, $2, $3)`,
+		deviceID, tenantID, auth.HashToken(token))
+	return err
+}
+
+// ---- measurements ----
+
+func (s *Server) listMeasurements(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	qry := r.URL.Query()
+	limit, _ := strconv.Atoi(qry.Get("limit"))
+	if limit <= 0 || limit > 1000 {
+		limit = 100
+	}
+	from, to := qry.Get("from"), qry.Get("to")
+	args := []any{id, limit}
+	where := "device_id = $1"
+	if from != "" {
+		args = append(args, from)
+		where += " AND ts >= $" + strconv.Itoa(len(args))
+	}
+	if to != "" {
+		args = append(args, to)
+		where += " AND ts <= $" + strconv.Itoa(len(args))
+	}
+	if mk := qry.Get("metric_key"); mk != "" {
+		args = append(args, mk)
+		where += " AND metric_key = $" + strconv.Itoa(len(args))
+	}
+	query := `SELECT ts, metric_key, value FROM measurements WHERE ` + where +
+		` ORDER BY ts DESC LIMIT $2`
+	rows, err := s.appDB.QueryContext(r.Context(), query, args...)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad query")
+		return
+	}
+	defer rows.Close()
+	type m struct {
+		Ts        time.Time `json:"ts"`
+		MetricKey string    `json:"metric_key"`
+		Value     float64   `json:"value"`
+	}
+	out := []m{}
+	for rows.Next() {
+		var x m
+		if err := rows.Scan(&x.Ts, &x.MetricKey, &x.Value); err == nil {
+			out = append(out, x)
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// ---- helpers ----
+
+type queryer interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// withTenant bọc db.InTx theo claims tenant.
+func withTenant(ctx context.Context, db *sql.DB, tenantID int64, fn func(q queryer) error) error {
+	return tenantTx(ctx, db, tenantID, fn)
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}

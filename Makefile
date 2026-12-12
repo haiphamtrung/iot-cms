@@ -1,7 +1,11 @@
-.PHONY: test build lint verify compose-up compose-down
+.PHONY: test test-integration build lint verify compose-up compose-down
 
 test:
 	cd api && go test ./...
+
+# Integration: cần Docker daemon (testcontainers TimescaleDB). SPEC §10.1.
+test-integration:
+	cd api && go test -tags integration ./internal/integration/
 
 build:
 	cd api && go build ./...
@@ -9,7 +13,7 @@ build:
 lint:
 	cd api && go vet ./...
 
-verify: lint test
+verify: lint test test-integration
 	cd api && go build -o /tmp/iot-cms-server ./cmd/server
 
 compose-up:

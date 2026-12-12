@@ -16,6 +16,24 @@
 - ADR-0003 + ADR-0005 chi tiết: `docs/adr/0003-rls-and-mqtt-auth.md`.
 
 ### Added
+- Phase 1 API (`api/`):
+  - `internal/config`: đọc `DATABASE_URL`, `JWT_SECRET` (>=16 bytes), `HTTP_ADDR`, `JWT_TTL`.
+  - `internal/db`: `Open` + `InTx` set `app.tenant_id` trong transaction (RLS tenant context).
+  - `internal/auth`: JWT HS256 stdlib-only (`SignJWT`/`VerifyJWT`), hash device token SHA-256,
+    parse username `tenant_id:device_id`.
+  - `internal/httpapi`: `POST /auth/login` (JWT admin/viewer); device CRUD + rotate-token
+    (admin only); `GET /devices/{id}/measurements` filter metric_key/from/to/limit;
+    middleware authN/authZ; callback `POST /internal/mqtt-auth` + `POST /internal/mqtt-acl`
+    (HTTP 200 + result, fail-closed) đúng EMQX 5 contract.
+  - `internal/mqtt`: `Ingest` helper parse topic `tenants/{t}/devices/{d}/telemetry`
+    + payload JSON, ghi measurements qua tenant ctx.
+  - `cmd/server/main.go`: wire config → db → httpapi routes.
+- Tests: unit `auth/jwt_test.go`, `httpapi/mqtt_test.go` (17 case ACL), `mqtt/ingest_test.go`;
+  integration `internal/integration/rls_integration_test.go` (build tag `integration`,
+  testcontainers TimescaleDB): cô lập đọc/ghi cross-tenant, fail-closed không set tenant ctx,
+  isolation `measurements_1h`, httptest cho cả `/internal/mqtt-auth` và `/internal/mqtt-acl`
+  với DB thật. Cần Docker daemon — máy dev hiện không có, CI chạy.
+- Makefile: target `test-integration`; `verify` giờ gồm cả integration.
 - SPEC §10.1 test plan: 3 layer (unit / integration testcontainers / E2E smoke compose),
   build tag `integration`; acceptance bắt buộc cho RLS + auth/ACL callback.
 - Repo skeleton: SPEC.md, GLOSSARY.md, cấu trúc monorepo (api, web, android, ios, deploy).

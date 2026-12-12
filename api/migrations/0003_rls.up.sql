@@ -79,7 +79,7 @@ CREATE POLICY tenant_isolation_measurements_1h ON measurements_1h
 ALTER TABLE measurements_1h ENABLE ROW LEVEL SECURITY;
 ALTER TABLE measurements_1h FORCE ROW LEVEL SECURITY;
 
--- ---- 5. FORCE: áp cả với owner (bảo vệ chiều sâu nếu ai connect bằng iotcms) ----
+-- ---- 5. FORCE: áp cả với owner (bảo vệ chiều sâu nếu ai kết nối bằng iotcms) ----
 ALTER TABLE tenants       FORCE ROW LEVEL SECURITY;
 ALTER TABLE users         FORCE ROW LEVEL SECURITY;
 ALTER TABLE devices       FORCE ROW LEVEL SECURITY;

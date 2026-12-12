@@ -23,7 +23,7 @@ services:
       - "-path"
       - "/migrations"
       - "-database"
-      # owner role — chạy migrations (ADR-0003: owner ≠ runtime role)
+      # owner role chạy migrations (ADR-0003: owner ≠ runtime role)
       - "postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@timescale:5432/iotcms?sslmode=disable"
       - "up"
 
@@ -52,9 +52,7 @@ services:
     environment:
       # runtime role iotcms_app (RLS FORCE có hiệu lực vì khác owner)
       DATABASE_URL: "postgres://iotcms_app:${APP_DB_PASSWORD}@timescale:5432/iotcms?sslmode=disable"
-      MQTT_URL: "mqtt://emqx:1883"
       JWT_SECRET: ${JWT_SECRET}
-      APP_DB_PASSWORD: ${APP_DB_PASSWORD}
       HTTP_ADDR: ":8080"
     ports:
       - "8080:8080"

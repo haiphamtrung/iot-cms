@@ -3,24 +3,28 @@ package main
 import (
 	"log"
 	"net/http"
-	"os"
+
+	"github.com/haiphamtrung/iot-cms/api/internal/config"
+	"github.com/haiphamtrung/iot-cms/api/internal/db"
+	"github.com/haiphamtrung/iot-cms/api/internal/httpapi"
+
+	_ "github.com/lib/pq" // driver "postgres"
 )
 
 func main() {
-	addr := os.Getenv("HTTP_ADDR")
-	if addr == "" {
-		addr = ":8080"
+	cfg, err := config.FromEnv()
+	if err != nil {
+		log.Fatal(err)
 	}
+	appDB, err := db.Open("postgres", cfg.DatabaseURL)
+	if err != nil {
+		log.Fatal(err)
+	}
+	// v1: dùng cùng DSN; khi deploy thật có thể tách owner role qua MIGRATE_DATABASE_URL.
+	srv := httpapi.NewServer(appDB, appDB, cfg.JWTSecret, cfg.JWTTTL)
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
-	})
-	// Phase 1: route handlers trong api/internal/httpapi được gắn vào mux ở đây.
-
-	log.Printf("iot-cms api listening on %s", addr)
-	if err := http.ListenAndServe(addr, mux); err != nil {
+	log.Printf("iot-cms api listening on %s", cfg.HTTPAddr)
+	if err := http.ListenAndServe(cfg.HTTPAddr, srv.Routes()); err != nil {
 		log.Fatal(err)
 	}
 }
