@@ -1,0 +1,110 @@
+openapi: 3.0.3
+info:
+  title: iot-cms API
+  version: 0.1.0
+  description: Contract REST cho iot-cms. Client web/Android/iOS sinh từ file này. Hành vi: SPEC.md §5.
+servers:
+  - url: /api/v1
+paths:
+  /healthz:
+    get:
+      summary: Health check (không tiền tố /api/v1)
+      responses:
+        "200":
+          description: ok
+  /auth/login:
+    post:
+      summary: Đăng nhập user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        "200":
+          description: JWT
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { type: string }
+                  expires_at: { type: string, format: date-time }
+        "401":
+          description: sai email/password
+  /devices:
+    get:
+      summary: List devices của tenant hiện tại
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        "200":
+          description: danh sách devices
+    post:
+      summary: Tạo device (admin) — token trả đúng 1 lần
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+      responses:
+        "201":
+          description: device + token (chỉ lần này)
+        "403":
+          description: không phải admin
+  /devices/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    get:
+      summary: Chi tiết device
+      responses:
+        "200": { description: ok }
+        "404": { description: không tồn tại trong tenant }
+    patch:
+      summary: Sửa tên device (admin)
+      responses:
+        "200": { description: ok }
+    delete:
+      summary: Xoá device (admin)
+      responses:
+        "204": { description: ok }
+  /devices/{id}/rotate-token:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      summary: Rotate device token (admin) — token mới trả đúng 1 lần
+      responses:
+        "201":
+          description: token mới
+  /devices/{id}/measurements:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+      - { name: metric_key, in: query, required: true, schema: { type: string } }
+      - { name: from, in: query, required: true, schema: { type: string, format: date-time } }
+      - { name: to, in: query, required: true, schema: { type: string, format: date-time } }
+      - { name: limit, in: query, schema: { type: integer, default: 1000 } }
+    get:
+      summary: Telemetry raw (≤90 ngày)
+      responses:
+        "200": { description: mảng measurements }
+  /devices/{id}/aggregate:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+      - { name: metric_key, in: query, required: true, schema: { type: string } }
+      - { name: from, in: query, required: true, schema: { type: string, format: date-time } }
+      - { name: to, in: query, required: true, schema: { type: string, format: date-time } }
+      - { name: interval, in: query, schema: { type: string, default: 1h } }
+    get:
+      summary: Aggregate 1h (≤365 ngày)
+      responses:
+        "200": { description: mảng buckets }

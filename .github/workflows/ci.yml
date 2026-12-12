@@ -1,0 +1,41 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    services:
+      timescale:
+        image: timescale/timescaledb:latest-pg16
+        env:
+          POSTGRES_USER: iotcms
+          POSTGRES_PASSWORD: iotcms
+          POSTGRES_DB: iotcms
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U iotcms"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://iotcms:iotcms@localhost:5432/iotcms?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache-dependency-path: api/go.sum
+      - name: golang-migrate
+        run: |
+          curl -sL https://github.com/golang-migrate/migrate/releases/download/v4.17.0/migrate.linux-amd64.tar.gz | tar xz
+          ./migrate -path api/migrations -database "$DATABASE_URL" up
+      - name: test
+        working-directory: api
+        run: go test ./...
+      - name: build
+        working-directory: api
+        run: go build ./...
