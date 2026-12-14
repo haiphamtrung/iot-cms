@@ -238,16 +238,32 @@ jobs:
           # - 200 -> webhook OK, vấn đề nằm ở rule engine/bridge
           # Dump env của api container (secret thật api nhận) — EMQX dump
           # secret qua printenv sẽ lộ giá trị vào log CI.
-          # Secret: chỉ so khớp boolean, KHÔNG in giá trị ra log.
-          API_SECRET=$(docker compose -f deploy/docker-compose.yml exec -T api printenv INGEST_SHARED_SECRET | tr -d '\r')
-          EMQX_SECRET=$(docker compose -f deploy/docker-compose.yml exec -T emqx printenv INGEST_SHARED_SECRET | tr -d '\r')
-          if [ "$API_SECRET" = "$EMQX_SECRET" ] && [ -n "$API_SECRET" ]; then
-            echo "secret match: yes"
-          else
-            echo "secret match: NO (api empty=$([ -z "$API_SECRET" ] && echo yes || echo no), emqx empty=$([ -z "$EMQX_SECRET" ] && echo yes || echo no))"
+          # Secret: chỉ so boolean (length + prefix hash), KHÔNG in giá trị.
+          # Run 49264423419: "secret match: NO" dù cả 2 env cùng default
+          # -> nghi CRLF/\r lọt vào output exec. So bằng sha256 length+hash.
+          h() { printf '%s' "$1" | sha256sum | cut -c1-12; }
+          API_SECRET=$(docker compose -f deploy/docker-compose.yml exec -T api printenv INGEST_SHARED_SECRET | tr -d '\r' | head -1)
+          EMQX_SECRET=$(docker compose -f deploy/docker-compose.yml exec -T emqx printenv INGEST_SHARED_SECRET | tr -d '\r' | head -1)
+          echo "api secret len=${#API_SECRET} hash=$(h "$API_SECRET")"
+          echo "emqx secret len=${#EMQX_SECRET} hash=$(h "$EMQX_SECRET")"
+          # EMQX KHÔNG interpolate ${VAR} trong URL của file emqx.conf import
+          # (giữ literal) — bridge POST key=${INGEST_SHARED_SECRET} nguyên
+          # trạng -> api so literal != changeme-ingest -> 401 (run
+          # 49264423419: probe đúng secret 200 nhưng bridge 401). Probe
+          # literal để xác nhận giả thuyết này trước khi đổi cách truyền.
+          echo "==== bridge literal-key probe ===="
+          LIT_CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://localhost:8080/internal/mqtt-ingest?key=\${INGEST_SHARED_SECRET}" \
+            -H 'content-type: application/json' \
+            -d "$PROBE_BODY")
+          echo "literal-key status=$LIT_CODE (200 = EMQX giữ literal, giả thuyết đúng)"
+          # URL bridge EMQX render thật: tìm file chứa mqtt-ingest trong data/
+          # rồi so secret trong URL (sau key=) với secret api (boolean).
+          BRIDGE_FILE=$(docker compose -f deploy/docker-compose.yml exec -T emqx sh -c "grep -rl 'mqtt-ingest' /opt/emqx/data/ 2>/dev/null | head -1" | tr -d '\r')
+          echo "bridge file: ${BRIDGE_FILE:-<none>}"
+          if [ -n "$BRIDGE_FILE" ]; then
+            BRIDGE_KEY=$(docker compose -f deploy/docker-compose.yml exec -T emqx sh -c "grep -o 'key=[^"]*' '$BRIDGE_FILE' | head -1 | cut -d= -f2-")
+            echo "bridge key len=${#BRIDGE_KEY} hash=$(h "$BRIDGE_KEY")"
           fi
-          # URL bridge EMQX render thật: chỉ so secret trong URL có khớp không
-          docker compose -f deploy/docker-compose.yml exec -T emqx sh -c "grep -rl 'mqtt-ingest' /opt/emqx/data/ 2>/dev/null | head -3 | xargs -r grep -o 'key=[^\"]*' | sed 's/key=.*/key=<present>/'" || true
           echo "==== direct webhook probe ===="
           PROBE_BODY=$(python3 -c "import json,sys; print(json.dumps({'topic':'tenants/%s/devices/%s/telemetry'%(sys.argv[1],sys.argv[2]),'payload':json.dumps({'metric_key':'probe','value':1})}))" "$TENANT" "$DEV")
           echo "body: $PROBE_BODY"
