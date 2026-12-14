@@ -204,15 +204,18 @@ func openPair(t *testing.T, ownerDSN string) (appDB, ownerDB *sql.DB) {
 	// Owner trong testcontainers là ownerUser/ownerPass; trên CI service
 	// container là iotcms/iotcms (TEST_DATABASE_URL). Thử lần lượt, kết hợp
 	// với kiểm tra current_user ngay sau khi mở (chống no-op âm thầm).
+	// replaceCredentials trả "" khi cặp cred không khớp DSN (user lẫn pass
+	// đều phải khớp) — trước đây nó đổi nửa vời (user khớp, pass không
+	// khớp) và break sớm, sinh DSN sai password gây lỗi 28P01.
 	appDSN := ""
 	for _, cred := range [][2]string{{ownerUser, ownerPass}, {"iotcms", "iotcms"}} {
-		if d := replaceCredentials(ownerDSN, cred[0], cred[1], appUser, appPass); d != ownerDSN {
+		if d := replaceCredentials(ownerDSN, cred[0], cred[1], appUser, appPass); d != "" {
 			appDSN = d
 			break
 		}
 	}
 	if appDSN == "" {
-		t.Fatalf("replaceCredentials: không đổi được credential nào trong DSN %q", ownerDSN)
+		t.Fatalf("replaceCredentials: DSN %q không khớp cặp user/password nào đã thử — kiểm tra TEST_DATABASE_URL", ownerDSN)
 	}
 	appDB, err = db.Open("postgres", appDSN)
 	if err != nil {
@@ -237,22 +240,26 @@ func openPair(t *testing.T, ownerDSN string) (appDB, ownerDB *sql.DB) {
 //   - URL:  postgres://user:pass@host/db → thay userinfo.
 //   - key=value: "user=… password=…" → thay từng key.
 //
-// fromUser/fromPass phải khớp DSN gốc; nếu không khớp (dạng lạ) thì fail rõ
-// ngay tại đây thay vì im lặng trả DSN gốc.
+// fromUser/fromPass phải khớp DSN gốc ở CẢ HAI key (user lẫn password) thì
+// mới thay; trả "" nếu không khớp để caller thử cặp cred kế tiếp. Trước đây
+// hàm đổi lửng (user khớp, password không khớp vẫn trả về) khiến caller nhận
+// DSN sai password — lỗi auth 28P01 lúc kết nối mới lộ ra.
 func replaceCredentials(dsn, fromUser, fromPass, toUser, toPass string) string {
 	if u, err := url.Parse(dsn); err == nil && u.Scheme != "" && u.User != nil {
-		if u.User.Username() == fromUser {
-			u.User = url.UserPassword(toUser, toPass)
-			return u.String()
+		if u.User.Username() != fromUser {
+			return ""
 		}
+		if p, _ := u.User.Password(); p != fromPass {
+			return ""
+		}
+		u.User = url.UserPassword(toUser, toPass)
+		return u.String()
 	}
-	out := dsn
-	out = strings.Replace(out, "user="+fromUser, "user="+toUser, 1)
-	out = strings.Replace(out, "password="+fromPass, "password="+toPass, 1)
-	if out == dsn {
-		panic("replaceCredentials: DSN không khớp user/password nào — kiểm tra TEST_DATABASE_URL")
+	if !strings.Contains(dsn, "user="+fromUser) || !strings.Contains(dsn, "password="+fromPass) {
+		return ""
 	}
-	return out
+	out := strings.Replace(dsn, "user="+fromUser, "user="+toUser, 1)
+	return strings.Replace(out, "password="+fromPass, "password="+toPass, 1)
 }
 
 func readMigrations(t *testing.T) []string {
