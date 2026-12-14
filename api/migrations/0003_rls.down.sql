@@ -4,7 +4,7 @@ ALTER TABLE devices       NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE device_tokens NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE alert_rules   NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE alert_events  NO FORCE ROW LEVEL SECURITY;
-ALTER TABLE measurements  NO FORCE ROW LEVEL SECURITY;
+-- measurements không bật FORCE (columnstore của hypertable, xem 0003_rls.up.sql)
 
 
 

@@ -77,4 +77,8 @@ ALTER TABLE devices       FORCE ROW LEVEL SECURITY;
 ALTER TABLE device_tokens FORCE ROW LEVEL SECURITY;
 ALTER TABLE alert_rules   FORCE ROW LEVEL SECURITY;
 ALTER TABLE alert_events  FORCE ROW LEVEL SECURITY;
-ALTER TABLE measurements  FORCE ROW LEVEL SECURITY;
+-- measurements (hypertable) KHÔNG FORCE được: TimescaleDB 2.19 mặc định bật
+-- columnstore trên hypertable, và FORCE ROW LEVEL SECURITY không hỗ trợ
+-- columnstore ("operation not supported on hypertables that have columnstore
+-- enabled"). Runtime dùng role iotcms_app (non-owner, không phải table owner)
+-- nên RLS vẫn áp đầy đủ; FORCE chỉ cần cho owner, owner chỉ chạy migration.

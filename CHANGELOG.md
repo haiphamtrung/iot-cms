@@ -24,6 +24,9 @@
   `0004_cagg` (0002 trước đây fail trên CI: TimescaleDB không cho
   `CREATE MATERIALIZED VIEW ... WITH DATA` trong transaction block của golang-migrate).
   SPEC §6 ghi nhận.
+- Migrations: bỏ `FORCE ROW LEVEL SECURITY` trên `measurements` — hypertable bật
+  columnstore (TimescaleDB 2.x) không hỗ trợ FORCE (CI fail lần 2). Runtime dùng
+  role `iotcms_app` không phải owner nên RLS vẫn áp đầy đủ. SPEC §3 cập nhật.
 
 ### Added
 - Phase 1 API (`api/`):
