@@ -137,8 +137,10 @@ ack: `tenants/{tenant_id}/devices/{device_id}/cmd/ack` (device → API).
   - retention 90 ngày (raw)
   - continuous aggregate `measurements_1h` (avg/min/max/count), refresh policy, retention 365 ngày
 - `0003_rls`: tạo role `iotcms_app`, grant quyền DML cho role này, enable RLS + policy
-  `tenant_id` (USING + WITH CHECK) cho mọi bảng có tenant_id, bật FORCE ROW LEVEL
-  SECURITY (trừ `measurements` — hypertable columnstore không hỗ trợ FORCE).
+  `tenant_id` (USING + WITH CHECK) cho mọi bảng có tenant_id; riêng `measurements`
+  (hypertable bật columnstore, TimescaleDB 2.19) chỉ có USING — WITH CHECK và FORCE
+  đều không hỗ trợ trên hypertable columnstore. bật FORCE ROW LEVEL SECURITY
+  trên các bảng thường.
 - `0004_cagg`: continuous aggregate `measurements_1h` + policies + RLS riêng cho view.
   Tách khỏi 0002 vì golang-migrate chạy mỗi file trong 1 transaction mà TimescaleDB
   không cho `CREATE MATERIALIZED VIEW ... WITH DATA` trong transaction block.

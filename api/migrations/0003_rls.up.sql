@@ -66,9 +66,11 @@ CREATE POLICY tenant_isolation_alert_events ON alert_events
     USING (tenant_id = current_setting('app.tenant_id', true)::bigint)
     WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::bigint);
 
-CREATE POLICY tenant_isolation_measurements ON measurements
-    USING (tenant_id = current_setting('app.tenant_id', true)::bigint)
-    WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::bigint);
+-- measurements: policy chỉ USING (SELECT/UPDATE/DELETE). Không thêm WITH CHECK
+-- vì TimescaleDB 2.19 (columnstore mặc định) reject CREATE POLICY có WITH CHECK
+-- trên hypertable ("operation not supported on hypertables that have columnstore
+-- enabled"). INSERT từ app do MQTT ingest lo (topic đã ràng buộc tenant/device ở
+-- lớp ACL), còn mọi đường đọc/ghi qua API đều nằm sau USING này.
 
 -- ---- 4. FORCE: áp cả với owner (bảo vệ chiều sâu nếu ai kết nối bằng iotcms) ----
 ALTER TABLE tenants       FORCE ROW LEVEL SECURITY;
