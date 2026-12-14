@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
@@ -23,16 +22,25 @@ import (
 //   - ACL ở /internal/mqtt-acl là lớp chính: device không thể publish topic
 //     của tenant/device khác. Webhook này là lớp xác minh thứ hai.
 func (s *Server) handleMqttIngest(w http.ResponseWriter, r *http.Request) {
+	// Secret: chấp nhận query ?key= (probe/curl tay) hoặc field "key" trong
+	// body. EMQX webhook bridge 5.x KHÔNG gửi query string của url bridge
+	// (debug e2e run 49268358645: got len=0 dù url có ?key=...) — body là
+	// nơi duy nhất template EMQX interpolate được.
+	var req struct {
+		Topic   string          `json:"topic"`
+		Payload json.RawMessage `json:"payload"`
+		Key     string          `json:"key"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad request")
+		return
+	}
 	if s.ingestSecret != "" {
 		got := r.URL.Query().Get("key")
+		if got == "" {
+			got = req.Key
+		}
 		if subtle.ConstantTimeCompare([]byte(got), []byte(s.ingestSecret)) != 1 {
-			// DEBUG (e2e 401 bridge): fingerprint key nhận được vs secret api
-			// đang giữ — phân biệt "bridge gửi key khác" vs "api secret khác
-			// probe". sha 6 byte đầu, không lộ secret. Xoá khi debug xong.
-			gotSha := sha256.Sum256([]byte(got))
-			secretSha := sha256.Sum256([]byte(s.ingestSecret))
-			log.Printf("mqtt-ingest 401: got len=%d sha=%x secret len=%d sha=%x",
-				len(got), gotSha[:6], len(s.ingestSecret), secretSha[:6])
 			writeError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
@@ -41,14 +49,6 @@ func (s *Server) handleMqttIngest(w http.ResponseWriter, r *http.Request) {
 	// test và curl tay gửi object JSON — SPEC §5):
 	//   {"topic":"...", "payload":"<json string>"}
 	//   {"topic":"...", "payload":{"metric_key":"temp","value":27.5}}
-	var req struct {
-		Topic   string          `json:"topic"`
-		Payload json.RawMessage `json:"payload"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad request")
-		return
-	}
 	tenantID, deviceID, ok := mqtt.TopicParse(req.Topic)
 	if !ok {
 		writeError(w, http.StatusBadRequest, "bad topic")

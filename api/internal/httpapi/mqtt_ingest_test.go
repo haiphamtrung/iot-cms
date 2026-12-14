@@ -46,6 +46,21 @@ func TestHandleMqttIngestSecret(t *testing.T) {
 		}
 	})
 
+	t.Run("secret via body key (EMQX bridge khong gui query string)", func(t *testing.T) {
+		// Run 49268358645: webhook bridge 5.x khong gui ?key= tu url —
+		// secret nam trong body field "key" (template EMQX body).
+		w := doIngest(withSecret, "/internal/mqtt-ingest", `{"topic":"","payload":"","key":"s3cr3t"}`)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400 (secret body ok)", w.Code)
+		}
+	})
+
+	t.Run("wrong secret in body rejected", func(t *testing.T) {
+		w := doIngest(withSecret, "/internal/mqtt-ingest", `{"topic":"","payload":"","key":"nope"}`)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", w.Code)
+		}
+	})
 	t.Run("secret disabled when empty", func(t *testing.T) {
 		// Secret rỗng = tắt; topic rỗng → 400 (không phải 401).
 		w := doIngest(noSecret, "/internal/mqtt-ingest", `{"topic":"","payload":""}`)

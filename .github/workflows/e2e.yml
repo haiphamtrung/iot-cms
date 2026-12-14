@@ -177,7 +177,7 @@ jobs:
           # rồi envsubst chỉ danh sách biến cụ thể.
           INGEST_SHARED_SECRET="$INGEST_SHARED_SECRET" sh render-emqx-conf.sh
           # Secret thật phải nằm trong URL bridge; placeholder MQTT giữ nguyên.
-          grep -o 'mqtt-ingest?key=[^\"]*' emqx/emqx.conf.rendered | sed 's/key=.*/key=<present>/'
+          grep -c '"key"' emqx/emqx.conf.rendered && grep -o "mqtt-ingest[^\"]*" emqx/emqx.conf.rendered | head -1 | sed "s/$/ (url)/"
           grep -c '@@INGEST_SHARED_SECRET@@' emqx/emqx.conf.rendered || true
           # Bài học run 49252836621: compose config interpolate đúng nhưng
           # container vẫn thiếu JWT_SECRET. Dump env thực tế container ngay

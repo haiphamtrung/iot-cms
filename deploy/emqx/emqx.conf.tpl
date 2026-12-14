@@ -28,10 +28,13 @@ listeners.tcp.default {
 #     custom header; API so bằng constant-time.
 bridges.webhook = {
   ingest = {
-    url = "http://iotcms-api:8080/internal/mqtt-ingest?key=@@INGEST_SHARED_SECRET@@"
+    # Secret đặt trong BODY, không đặt query string: run 49268358645 debug
+    # log "got len=0" — webhook bridge 5.x KHÔNG gửi query string của url
+    # (URL chỉ dùng host/path). Body là template EMQX interpolate bình thường.
+    url = "http://iotcms-api:8080/internal/mqtt-ingest"
     method = "post"
     headers { "content-type" = "application/json" }
-    body = "{\"topic\": \"${topic}\", \"payload\": ${payload}}"
+    body = "{\"topic\": \"${topic}\", \"payload\": ${payload}, \"key\": \"@@INGEST_SHARED_SECRET@@\"}"
   }
 }
 
