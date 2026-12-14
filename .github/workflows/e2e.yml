@@ -22,10 +22,13 @@ jobs:
           JWT_SECRET: e2e-jwt-secret
           INGEST_SHARED_SECRET: changeme-ingest
         run: |
-          # compose interpolate ${VAR} đọc từ file .env ở project directory.
-          # KHÔNG được dùng heredoc có thụt lề: nội dung heredoc giữ nguyên
-          # khoảng trắng đầu dòng -> mỗi dòng .env thành "          KEY=value"
-          # -> compose parse ra biến rỗng (bài học run 49251059425).
+          # Compose đọc biến từ process env (step env) khi interpolate, nhưng
+          # `docker compose up` khi up từng service sẽ resolve config LẠI từ
+          # .env ở project dir — thiếu .env thì ${JWT_SECRET} thành rỗng và
+          # api crash loop (bài học run 49251929087). Ghi .env bằng printf,
+          # KHÔNG heredoc: heredoc trong run block YAML giữ khoảng trắng đầu
+          # dòng -> mỗi dòng .env thành "          KEY=value" -> compose parse
+          # ra biến rỗng (run 49251059425).
           printf '%s\n' \
             "POSTGRES_USER=${POSTGRES_USER}" \
             "POSTGRES_PASSWORD=${POSTGRES_PASSWORD}" \
@@ -143,12 +146,27 @@ jobs:
       - name: compose up api + emqx (sau khi có schema)
         working-directory: deploy
         env:
+          POSTGRES_USER: iotcms
+          POSTGRES_PASSWORD: iotcms
           APP_DB_PASSWORD: appsecret
           JWT_SECRET: e2e-jwt-secret
           INGEST_SHARED_SECRET: changeme-ingest
         run: |
-          # .env đã ghi từ step đầu; chỉ cần up (printf không thụt lề như
-          # heredoc từng làm).
+          # Export env + ghi lại .env: compose v2 ưu tiên process env hơn .env
+          # cho interpolation, nhưng export vừa đủ đảm bảo cả hai nguồn khớp.
+          # Dump .env sau khi ghi để debug nhanh nếu interpolate lại sai.
+          set -a
+          export POSTGRES_USER POSTGRES_PASSWORD APP_DB_PASSWORD JWT_SECRET INGEST_SHARED_SECRET
+          set +a
+          printf '%s\n' \
+            "POSTGRES_USER=${POSTGRES_USER}" \
+            "POSTGRES_PASSWORD=${POSTGRES_PASSWORD}" \
+            "APP_DB_PASSWORD=${APP_DB_PASSWORD}" \
+            "JWT_SECRET=${JWT_SECRET}" \
+            "INGEST_SHARED_SECRET=${INGEST_SHARED_SECRET}" > .env
+          echo '--- .env content ---'
+          cat .env
+          docker compose config | grep -A2 "JWT_SECRET\|image:\|INGEST" | head -20
           docker compose up -d --wait --wait-timeout 240 api emqx || {
             echo '--- compose up failed, dump api logs ---'
             docker compose logs api | tail -40
