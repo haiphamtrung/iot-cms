@@ -54,7 +54,10 @@ services:
       - "127.0.0.1:18083:18083"
     volumes:
       - emqx-data:/opt/emqx/data
-      - ./emqx/emqx.conf:/opt/emqx/etc/emqx.conf:ro
+      # Render từ emqx.conf.tpl trước khi up (EMQX không interpolate ${VAR}
+      # env trong URL bridge — run 49265358887). Render: see e2e.yml step
+      # "compose up api + emqx" hoặc deploy/render-emqx-conf.sh.
+      - ./emqx/emqx.conf.rendered:/opt/emqx/etc/emqx.conf:ro
     depends_on:
       api:
         condition: service_started

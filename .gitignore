@@ -16,3 +16,6 @@ web/dist
 .idea/
 .vscode/
 .DS_Store
+
+# EMQX conf render từ template (chứa secret, generated)
+deploy/emqx/emqx.conf.rendered

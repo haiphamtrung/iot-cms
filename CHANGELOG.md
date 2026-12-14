@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Fixed
+- **EMQX bridge secret không interpolate** (E2E run 49265358887): EMQX giữ
+  literal `${INGEST_SHARED_SECRET}` trong URL bridge của file `emqx.conf`
+  import (secret "thật" dài 125 ký tự = cả chuỗi chứa `${topic}`/`${payload}`)
+  → webhook 401 → rows=0 dù probe đúng secret trả 200. FIX: tách
+  `deploy/emqx/emqx.conf.tpl` (marker `@@INGEST_SHARED_SECRET@@`), compose
+  mount `emqx.conf.rendered`, thêm `deploy/render-emqx-conf.sh` (sed render,
+  placeholder MQTT `${topic}`/`${payload}` giữ nguyên). e2e.yml render trước
+  `compose up`; `.gitignore` loại file rendered (chứa secret).
+
 ### Added
 - Wiring telemetry ingest end-to-end (SPEC §5): `POST /internal/mqtt-ingest`
   — EMQX webhook nhận `{topic, payload}`, parse topic `tenants/{t}/devices/{d}/telemetry`

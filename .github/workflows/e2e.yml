@@ -166,6 +166,19 @@ jobs:
             "INGEST_SHARED_SECRET=${INGEST_SHARED_SECRET}" > .env
           echo '--- .env content ---'
           cat .env
+          # ROOT CAUSE run 49265358887 (api secret len=125): EMQX KHÔNG
+          # interpolate ${INGEST_SHARED_SECRET} trong URL bridge của
+          # emqx.conf import — bridge giữ literal -> api 401 -> rows=0.
+          # FIX: render emqx.conf từ template bằng envsubst trước compose up.
+          # Template dùng ${INGEST_SHARED_SECRET} (cần thay) và
+          # \${topic}/\${payload}... thực tế emqx.conf cần GIỮ các placeholder
+          # MQTT của EMQX ($${topic}, $${payload}, $${username}, ...). Do đó
+          # template đánh dấu biến cần render bằng @@INGEST_SHARED_SECRET@@
+          # rồi envsubst chỉ danh sách biến cụ thể.
+          INGEST_SHARED_SECRET="$INGEST_SHARED_SECRET" sh render-emqx-conf.sh
+          # Secret thật phải nằm trong URL bridge; placeholder MQTT giữ nguyên.
+          grep -o 'mqtt-ingest?key=[^\"]*' emqx/emqx.conf.rendered | sed 's/key=.*/key=<present>/'
+          grep -c '@@INGEST_SHARED_SECRET@@' emqx/emqx.conf.rendered || true
           # Bài học run 49252836621: compose config interpolate đúng nhưng
           # container vẫn thiếu JWT_SECRET. Dump env thực tế container ngay
           # sau up để xác định interpolate hay container-level bug.
@@ -238,34 +251,18 @@ jobs:
           # - 200 -> webhook OK, vấn đề nằm ở rule engine/bridge
           # Dump env của api container (secret thật api nhận) — EMQX dump
           # secret qua printenv sẽ lộ giá trị vào log CI.
-          # Secret: chỉ so boolean (length + prefix hash), KHÔNG in giá trị.
-          # Run 49264423419: "secret match: NO" dù cả 2 env cùng default
-          # -> nghi CRLF/\r lọt vào output exec. So bằng sha256 length+hash.
-          h() { printf '%s' "$1" | sha256sum | cut -c1-12; }
-          API_SECRET=$(docker compose -f deploy/docker-compose.yml exec -T api printenv INGEST_SHARED_SECRET | tr -d '\r' | head -1)
-          EMQX_SECRET=$(docker compose -f deploy/docker-compose.yml exec -T emqx printenv INGEST_SHARED_SECRET | tr -d '\r' | head -1)
-          echo "api secret len=${#API_SECRET} hash=$(h "$API_SECRET")"
-          echo "emqx secret len=${#EMQX_SECRET} hash=$(h "$EMQX_SECRET")"
-          # EMQX KHÔNG interpolate ${VAR} trong URL của file emqx.conf import
-          # (giữ literal) — bridge POST key=${INGEST_SHARED_SECRET} nguyên
-          # trạng -> api so literal != changeme-ingest -> 401 (run
-          # 49264423419: probe đúng secret 200 nhưng bridge 401). Probe
-          # literal để xác nhận giả thuyết này trước khi đổi cách truyền.
-          echo "==== bridge literal-key probe ===="
-          LIT_CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://localhost:8080/internal/mqtt-ingest?key=\${INGEST_SHARED_SECRET}" \
-            -H 'content-type: application/json' \
-            -d "$PROBE_BODY")
-          echo "literal-key status=$LIT_CODE (200 = EMQX giữ literal, giả thuyết đúng)"
-          # URL bridge EMQX render thật: tìm file chứa mqtt-ingest trong data/
-          # rồi so secret trong URL (sau key=) với secret api (boolean).
-          BRIDGE_FILE=$(docker compose -f deploy/docker-compose.yml exec -T emqx sh -c "grep -rl 'mqtt-ingest' /opt/emqx/data/ 2>/dev/null | head -1" | tr -d '\r')
-          echo "bridge file: ${BRIDGE_FILE:-<none>}"
-          if [ -n "$BRIDGE_FILE" ]; then
-            BRIDGE_KEY=$(docker compose -f deploy/docker-compose.yml exec -T emqx sh -c "grep -o 'key=[^"]*' '$BRIDGE_FILE' | head -1 | cut -d= -f2-")
-            echo "bridge key len=${#BRIDGE_KEY} hash=$(h "$BRIDGE_KEY")"
-          fi
+          # ROOT CAUSE run 49265358887: "api secret len=125" — biến
+          # INGEST_SHARED_SECRET trong emqx.conf KHÔNG được EMQX interpolate;
+          # cả URL lẫn body bridge giữ nguyên chuỗi literal dài 125 ký tự
+          # (gồm cả ${topic}/${payload} không render) -> bridge POST key sai
+          # -> 401 -> rows=0 dù probe đúng secret trả 200.
+          # FIX: render emqx.conf từ template bằng envsubst TRƯỚC compose up,
+          # secret thật lọt vào bridge URL/body; ${topic}/${payload} được
+          # escape thành \${...} trong template nên envsubst giữ nguyên
+          # (chỉ thay biến trong danh sách truyền).
           echo "==== direct webhook probe ===="
-          PROBE_BODY=$(python3 -c "import json,sys; print(json.dumps({'topic':'tenants/%s/devices/%s/telemetry'%(sys.argv[1],sys.argv[2]),'payload':json.dumps({'metric_key':'probe','value':1})}))" "$TENANT" "$DEV")
+          # Probe ghi metric probe-1 (khác temp/hum để count assert không lẫn)
+          PROBE_BODY=$(python3 -c "import json,sys; print(json.dumps({'topic':'tenants/%s/devices/%s/telemetry'%(sys.argv[1],sys.argv[2]),'payload':json.dumps({'metric_key':'probe-1','value':1})}))" "$TENANT" "$DEV")
           echo "body: $PROBE_BODY"
           curl -s -o /tmp/probe.out -w 'http_status=%{http_code}\n' -X POST "http://localhost:8080/internal/mqtt-ingest?key=changeme-ingest" \
             -H 'Content-Type: application/json' \
@@ -288,6 +285,10 @@ jobs:
           sleep 5
           ROWS=$(docker compose -f deploy/docker-compose.yml exec -T timescale psql -U iotcms -d iotcms -tAc \
             "SELECT count(*) FROM measurements WHERE tenant_id=${TENANT} AND device_id=${DEV} AND metric_key IN ('temp','hum')")
+          # probe-1 từ direct webhook probe cũng phải có (xác nhận endpoint OK)
+          PROBE_ROWS=$(docker compose -f deploy/docker-compose.yml exec -T timescale psql -U iotcms -d iotcms -tAc \
+            "SELECT count(*) FROM measurements WHERE tenant_id=${TENANT} AND device_id=${DEV} AND metric_key='probe-1'")
+          [ "$PROBE_ROWS" = "1" ] || { echo "E2E FAIL: probe row missing ($PROBE_ROWS)"; exit 1; }
           echo "rows=$ROWS"
           docker compose -f deploy/docker-compose.yml exec -T timescale psql -U iotcms -d iotcms -c \
             "SELECT metric_key, value FROM measurements WHERE tenant_id=${TENANT} ORDER BY ts"

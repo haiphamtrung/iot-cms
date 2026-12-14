@@ -17,7 +17,8 @@ IoT CMS SaaS — quản lý thiết bị, telemetry qua MQTT (EMQX), lưu Timesc
 ## Development
 
 ```sh
-cp .env.example .env   # điền secrets
+cp deploy/.env.example deploy/.env   # điền secrets (file .env phải nằm ở deploy/)
+sh deploy/render-emqx-conf.sh        # render emqx.conf từ template (secret webhook)
 make compose-up        # chạy stack (timescale → migrate → api → emqx → web)
 make test lint verify  # test local (cần DATABASE_URL)
 ```
