@@ -46,6 +46,7 @@ func (s *Server) Routes() http.Handler {
 
 	// Telemetry query
 	mux.HandleFunc("GET /api/v1/devices/{id}/measurements", s.authed(s.listMeasurements))
+	mux.HandleFunc("GET /api/v1/devices/{id}/aggregate", s.authed(s.listAggregate))
 
 	// Alerts (SPEC §7): ack alert event
 	mux.HandleFunc("PATCH /api/v1/alerts/{id}", s.adminOnly(s.handleAckAlert))
@@ -277,17 +278,17 @@ func (s *Server) listMeasurements(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 || limit > 1000 {
 		limit = 100
 	}
-	from, to := qry.Get("from"), qry.Get("to")
+	// SPEC §5: raw measurements chỉ query được cửa sổ ≤90 ngày.
+	fromT, toT, ok := parseTimeRange(w, r, rawMaxWindow)
+	if !ok {
+		return
+	}
 	args := []any{id, limit}
 	where := "device_id = $1"
-	if from != "" {
-		args = append(args, from)
-		where += " AND ts >= $" + strconv.Itoa(len(args))
-	}
-	if to != "" {
-		args = append(args, to)
-		where += " AND ts <= $" + strconv.Itoa(len(args))
-	}
+	args = append(args, toT)
+	where += " AND ts <= $" + strconv.Itoa(len(args))
+	args = append(args, fromT)
+	where += " AND ts >= $" + strconv.Itoa(len(args))
 	if mk := qry.Get("metric_key"); mk != "" {
 		args = append(args, mk)
 		where += " AND metric_key = $" + strconv.Itoa(len(args))

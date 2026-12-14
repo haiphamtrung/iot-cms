@@ -1016,3 +1016,135 @@ func TestAlertStreamSSE(t *testing.T) {
 	}
 
 }
+
+// TestAggregateEndpoint (SPEC §5): GET /api/v1/devices/{id}/aggregate query
+// continuous aggregate measurements_1h qua tenant ctx + enforce cửa sổ
+// ≤365 ngày và interval=1h. Tenant A thấy bucket của mình, tenant B không
+// thấy; JWT thiếu → 401.
+func TestAggregateEndpoint(t *testing.T) {
+	appDB, ownerDB := startTimescale(t)
+	base := "aggapi-" + strings.ToLower(uuid.NewString()[:8])
+	a := seedTenant(t, ownerDB, base)
+	srv := newTestServer(t, appDB, ownerDB)
+
+	key := "aggapi-" + uuid.NewString()
+	now := time.Now().UTC().Truncate(time.Hour)
+	ts := now.Add(-30 * time.Minute)
+	if _, err := ownerDB.ExecContext(context.Background(),
+		`INSERT INTO measurements (tenant_id, device_id, metric_key, value, ts) VALUES ($1,$2,$3,$4,$5)`,
+		a.TenantID, a.DeviceID, key, 42, ts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ownerDB.ExecContext(context.Background(),
+		`CALL refresh_continuous_aggregate('measurements_1h', $1::timestamptz, $2::timestamptz)`,
+		now.Add(-2*time.Hour), now.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	tokA, err := auth.SignJWT([]byte("integration-test-secret!!"), auth.Claims{
+		Sub: a.UserID, TenantID: a.TenantID, Role: "admin",
+	}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := fmt.Sprintf("/api/v1/devices/%d/aggregate?metric_key=%s&from=%s&to=%s",
+		a.DeviceID, key,
+		ts.Add(-time.Hour).Format(time.RFC3339), ts.Add(time.Hour).Format(time.RFC3339))
+
+	req := httptest.NewRequest(http.MethodGet, url, nil)
+	req.Header.Set("Authorization", "Bearer "+tokA)
+	w := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("aggregate status = %d, want 200 (body %s)", w.Code, w.Body.String())
+	}
+	var buckets []struct {
+		Bucket   time.Time `json:"bucket"`
+		AvgValue float64   `json:"avg_value"`
+		N        int64     `json:"n"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &buckets); err != nil {
+		t.Fatalf("decode: %v (body %s)", err, w.Body.String())
+	}
+	if len(buckets) != 1 {
+		t.Fatalf("tenant A thấy %d bucket, want 1", len(buckets))
+	}
+	if buckets[0].AvgValue != 42 || buckets[0].N != 1 {
+		t.Fatalf("bucket sai: %+v", buckets[0])
+	}
+
+	// không token → 401
+	req = httptest.NewRequest(http.MethodGet, url, nil)
+	w = httptest.NewRecorder()
+	srv.Routes().ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("no-token status = %d, want 401", w.Code)
+	}
+
+	// interval != 1h → 400
+	req = httptest.NewRequest(http.MethodGet, url+"&interval=1d", nil)
+	req.Header.Set("Authorization", "Bearer "+tokA)
+	w = httptest.NewRecorder()
+	srv.Routes().ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("interval=1d status = %d, want 400", w.Code)
+	}
+
+	// cửa sổ >365 ngày → 400
+	req = httptest.NewRequest(http.MethodGet,
+		fmt.Sprintf("/api/v1/devices/%d/aggregate?from=%s", a.DeviceID,
+			time.Now().Add(-400*24*time.Hour).Format(time.RFC3339)), nil)
+	req.Header.Set("Authorization", "Bearer "+tokA)
+	w = httptest.NewRecorder()
+	srv.Routes().ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("window 400d status = %d, want 400", w.Code)
+	}
+}
+
+// TestMeasurementsWindow90: SPEC §5 — raw measurements chỉ query được
+// cửa sổ ≤90 ngày; vượt → 400.
+func TestMeasurementsWindow90(t *testing.T) {
+	appDB, ownerDB := startTimescale(t)
+	base := "win90-" + strings.ToLower(uuid.NewString()[:8])
+	s := seedTenant(t, ownerDB, base)
+	srv := newTestServer(t, appDB, ownerDB)
+
+	tok, err := auth.SignJWT([]byte("integration-test-secret!!"), auth.Claims{
+		Sub: s.UserID, TenantID: s.TenantID, Role: "viewer",
+	}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet,
+		fmt.Sprintf("/api/v1/devices/%d/measurements?from=%s", s.DeviceID,
+			time.Now().Add(-91*24*time.Hour).Format(time.RFC3339)), nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	w := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("window 91d status = %d, want 400", w.Code)
+	}
+
+	// cửa sổ trong hạn + sai format → 400
+	req = httptest.NewRequest(http.MethodGet,
+		fmt.Sprintf("/api/v1/devices/%d/measurements?from=abc", s.DeviceID), nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	w = httptest.NewRecorder()
+	srv.Routes().ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("from=abc status = %d, want 400", w.Code)
+	}
+
+	// cửa sổ hợp lệ → 200
+	req = httptest.NewRequest(http.MethodGet,
+		fmt.Sprintf("/api/v1/devices/%d/measurements?from=%s", s.DeviceID,
+			time.Now().Add(-48*time.Hour).Format(time.RFC3339)), nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	w = httptest.NewRecorder()
+	srv.Routes().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("valid window status = %d, want 200 (body %s)", w.Code, w.Body.String())
+	}
+}

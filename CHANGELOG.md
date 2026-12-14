@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+### Added
+- Rà soát verify Phase 1: bịt 3 khoảng lệch SPEC↔code:
+  - Route `GET /api/v1/devices/{id}/aggregate` (SPEC §5 + openapi.yaml đã khai
+    báo nhưng thiếu): query continuous aggregate `measurements_1h` qua tenant
+    ctx (RLS lọc qua bảng cơ sở `measurements`, SPEC §3), enforce cửa sổ
+    ≤365 ngày + RFC3339 + `interval` chỉ nhận `1h` (bucket duy nhất của
+    CAggregate, v1). Tests: unit `TestParseTimeRange`/`TestAggregateRouteRegistered`,
+    integration `TestAggregateEndpoint` (bucket đúng tenant, 401/400/400).
+  - `listMeasurements` enforce cửa sổ ≤90 ngày (SPEC §5): `parseTimeRange`
+    dùng chung — from/to RFC3339 bắt buộc đúng format, to<from → 400,
+    vượt 90 ngày → 400; from rỗng mặc định now-90d. Test
+    `TestMeasurementsWindow90` (integration) + `TestParseTimeRange` (unit).
+  - `config.FromEnv` đọc đủ env SPEC §9: `JWT_TTL` (Go duration, mặc định
+    24h, sai format/âm → lỗi), `PORT` (fallback của HTTP_ADDR, HTTP_ADDR ưu
+    tiên), `MQTT_URL` (khai báo; v1 API nhận telemetry qua webhook EMQX nên
+    không bắt buộc). Test `internal/config` (defaults/overrides/invalid).
+
 ### Fixed
 - **EMQX bridge không gửi query string** (root cause 401, debug run
   49268358645 `got len=0`): webhook bridge 5.x chỉ dùng host/path của `url`,
@@ -24,7 +41,8 @@
   `compose up`; `.gitignore` loại file rendered (chứa secret).
 
 ### Added
-- SSE `GET /api/v1/alerts/stream` — push alert realtime per tenant (Hub in-process, publish sau commit; heartbeat 30s); integration test `TestAlertStreamSSE` (tenant A nhận event, tenant B isolation).
+- SSE `GET /api/v1/alerts/stream` — push alert realtime per tenant (Hub in-process, publish sau commit; heartbeat 30s); integration test `TestAlertStreamSSE` (tenant A nhận event, tenant B isolation).
+
 - ACK API cho alert event (SPEC §7): `PATCH /api/v1/alerts/{id}` (admin JWT) set
   `acknowledged_by`/`acknowledged_at` qua tenant ctx RLS — event tenant khác 404,
   ack lại idempotent 200. Integration test fire alert thật qua webhook rồi assert

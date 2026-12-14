@@ -85,7 +85,9 @@ Base `/api/v1`. Auth bằng `Authorization: Bearer <JWT>` trừ ghi chú khác.
   - Auth: username = device token (hoặc clientid), EMQX gọi auth callback về API.
 - Query qua REST:
   - `GET /devices/:id/measurements?metric_key=&from=&to=&limit=` — raw (≤90 ngày).
-  - `GET /devices/:id/aggregate?metric_key=&from=&to=&interval=1h` — continuous aggregate (≤365 ngày).
+  - `GET /devices/:id/aggregate?metric_key=&from=&to=&interval=1h` — continuous aggregate (≤365 ngày;
+    v1 chỉ nhận `interval=1h` — bucket duy nhất của `measurements_1h`; from/to RFC3339,
+    vượt cửa sổ → 400). Raw measurements cũng enforce: from/to vượt 90 ngày → 400.
 
 ### Internal (không expose ra ngoài compose network)
 
@@ -188,7 +190,10 @@ ack: `tenants/{tenant_id}/devices/{device_id}/cmd/ack` (device → API).
   - Thứ tự: timescale healthy → migrate up → api → emqx → web.
 - CI: GitHub Actions, service container `timescale/timescaledb`, chạy migrate + test + build.
 - Env config: `DATABASE_URL` (dùng role `iotcms_app`), `MIGRATE_DATABASE_URL` (role `iotcms`
-  owner, cho service migrate), `JWT_SECRET`, `APP_DB_PASSWORD`, `MQTT_URL`, `HTTP_ADDR`, `PORT`.
+  owner, cho service migrate), `JWT_SECRET`, `APP_DB_PASSWORD`, `MQTT_URL`, `HTTP_ADDR`, `PORT`,
+  `JWT_TTL` (Go duration, mặc định 24h), `INGEST_SHARED_SECRET`.
+  `HTTP_ADDR` ưu tiên `PORT` (mặc định `:8080`). `MQTT_URL` là khai báo — v1 Go API
+  không connect MQTT trực tiếp (nhận telemetry qua webhook EMQX `/internal/mqtt-ingest`).
   Secret không commit; `.env.example` có sẵn.
 - Verify: `make verify` chạy integration test với DB thật (testcontainers/CI service) + smoke test end-to-end.
 
