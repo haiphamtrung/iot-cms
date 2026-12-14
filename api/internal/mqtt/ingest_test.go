@@ -114,9 +114,30 @@ func TestParsePayload(t *testing.T) {
 		}
 	})
 
+	t.Run("object payload missing value acks zero", func(t *testing.T) {
+		// Payload object từ handler (mqtt_ingest.go marshal lại req.Payload
+		// RawMessage rồi đưa xuống ParsePayload): có metric_key nhưng thiếu
+		// value → nil. Handler len(ms)==0 → ACK 200 {"ingested":0} — case
+		// object path cho thiếu value, khác case string path ở trên.
+		if ms := ParsePayload([]byte(`{"metric_key":"obj-temp"}`)); ms != nil {
+			t.Fatalf("want nil, got %+v", ms)
+		}
+	})
+
 	t.Run("bad json returns nil", func(t *testing.T) {
 		if ParsePayload([]byte(`not json`)) != nil {
 			t.Fatal("expected nil on bad json")
+		}
+	})
+
+	t.Run("non-map json body returns nil", func(t *testing.T) {
+		// Array/scalar hợp lệ nhưng không phải map: parseSpecPayload và
+		// parseFlatMap đều fail unmarshal, probe map cũng fail → nil
+		// (không panic, không rơi xuống empty).
+		for _, b := range []string{`[1,2,3]`, `"just a string"`, `42`} {
+			if ms := ParsePayload([]byte(b)); ms != nil {
+				t.Fatalf("%q: want nil, got %+v", b, ms)
+			}
 		}
 	})
 

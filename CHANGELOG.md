@@ -31,6 +31,10 @@
   `value` (không hợp lệ format 1, không rơi xuống flat map); e2e.yml thêm
   probe wrong-key assert 401 (chứng minh secret enforce trên api container
   thật, không chỉ probe key đúng 200).
+- `TestParsePayload` thêm 2 case: object payload có `metric_key` nhưng thiếu
+  `value` (đường object mà handler marshal lại từ RawMessage — khác case
+  string path, cùng nil → ACK ingested:0) và non-map JSON body (`[...]`,
+  string, số) → nil, không panic.
 
 ### Fixed
 - **EMQX bridge không gửi query string** (root cause 401, debug run
