@@ -14,6 +14,12 @@
 - ADR: 0003 (RLS hai role) + 0005 (MQTT auth/ACL) tách sang `0003-rls-and-mqtt-auth.md`,
   file ADR tổng còn lại 0001/0002/0004 và pointer.
 - ADR-0003 + ADR-0005 chi tiết: `docs/adr/0003-rls-and-mqtt-auth.md`.
+- Integration test (SPEC §10.1): hỗ trợ env `TEST_DATABASE_URL` — DSN owner có sẵn
+  (CI service container) thì dùng thẳng không cần Docker; không có env thì falls back
+  testcontainers. Tách `setupFromExistingDSN` + `openPair` dùng chung.
+- CI `ci.yml`: `go-version-file: api/go.mod` (trước đây lệch 1.22 vs go.mod 1.26);
+  thêm env `TEST_DATABASE_URL` để integration test chạy thẳng trên service container
+  TimescaleDB.
 
 ### Added
 - Phase 1 API (`api/`):

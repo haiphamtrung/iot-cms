@@ -186,3 +186,6 @@ Quy ước commit/tag: `git -c user.email=... -c user.name=...`, tag semver `vX.
   `{"result": "allow"|"deny"}`; DB phía sau vẫn là Postgres testcontainers (không mock).
 - Build tag `integration` cho test cần container, để `make test` (unit thuần) chạy nhanh
   không cần Docker.
+- Nguồn DB của integration test: env `TEST_DATABASE_URL` (DSN owner, ví dụ service container
+  CI) đặt sẵn → dùng thẳng, không cần Docker; không có env → testcontainers TimescaleDB.
+  Test tự chạy migrations + đặt password role `iotcms_app` trong cả hai nhánh.

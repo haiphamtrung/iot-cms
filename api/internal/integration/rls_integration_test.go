@@ -2,7 +2,9 @@
 
 // Integration tests cho RLS + EMQX auth/ACL callback (SPEC §10.1).
 // Chạy: go test -tags integration ./internal/integration/
-// Yêu cầu Docker daemon (testcontainers TimescaleDB).
+// Nguồn DB:
+//   - env TEST_DATABASE_URL (DSN owner) đặt sẵn → dùng luôn (CI service container).
+//   - không có env → testcontainers dựng TimescaleDB (cần Docker daemon).
 package integration
 
 import (
@@ -35,11 +37,15 @@ const (
 	dbName    = "iotcms_test"
 )
 
-// startTimescale dựng container TimescaleDB, chạy migrations, trả về
-// appDB (role iotcms_app) và ownerDB (role owner).
+// startTimescale chuẩn bị DB test (testcontainer hoặc TEST_DATABASE_URL),
+// chạy migrations, trả về appDB (role iotcms_app) và ownerDB (role owner).
 func startTimescale(t *testing.T) (appDB, ownerDB *sql.DB) {
 	t.Helper()
 	ctx := context.Background()
+
+	if dsn := os.Getenv("TEST_DATABASE_URL"); dsn != "" {
+		return setupFromExistingDSN(t, dsn)
+	}
 
 	c, err := tcpostgres.Run(ctx,
 		"timescale/timescaledb:2-pg16",
@@ -88,23 +94,49 @@ func startTimescale(t *testing.T) (appDB, ownerDB *sql.DB) {
 		t.Fatal(err)
 	}
 
-	// ownerDB kết nối role owner.
+	return openPair(t, ownerDSN)
+}
+
+// setupFromExistingDSN dùng DB có sẵn (CI service container): TEST_DATABASE_URL
+// là DSN owner; chạy migrations + đặt password role app, rồi mở 2 connection.
+func setupFromExistingDSN(t *testing.T, ownerDSN string) (appDB, ownerDB *sql.DB) {
+	t.Helper()
+	ctx := context.Background()
+
+	adm, err := sql.Open("postgres", ownerDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adm.Close()
+	if _, err := adm.ExecContext(ctx, `CREATE EXTENSION IF NOT EXISTS timescaledb`); err != nil {
+		t.Fatalf("extension: %v", err)
+	}
+	for _, m := range readMigrations(t) {
+		if _, err := adm.ExecContext(ctx, m); err != nil {
+			t.Fatalf("migration: %v", err)
+		}
+	}
+	if _, err := adm.ExecContext(ctx, fmt.Sprintf("ALTER ROLE %s LOGIN PASSWORD '%s'", appUser, appPass)); err != nil {
+		t.Fatal(err)
+	}
+	return openPair(t, ownerDSN)
+}
+
+// openPair mở ownerDB (owner) + appDB (role iotcms_app, đổi user/password trong DSN).
+func openPair(t *testing.T, ownerDSN string) (appDB, ownerDB *sql.DB) {
+	t.Helper()
+	var err error
 	ownerDB, err = db.Open("postgres", ownerDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ownerDB.Close() })
 
-	// appDB kết nối role iotcms_app (RLS có hiệu lực).
-	appDSN, err := c.ConnectionString(ctx, "sslmode=disable")
-	if err != nil {
-		t.Fatal(err)
-	}
-	appDSN = replaceUser(appDSN, ownerUser, appUser)
+	appDSN := replaceUser(ownerDSN, ownerUser, appUser)
 	appDSN = replacePassword(appDSN, ownerPass, appPass)
 	appDB, err = db.Open("postgres", appDSN)
 	if err != nil {
-		t.Fatalf("app db: %v (Docker daemon có? xem SPEC §10.1)", err)
+		t.Fatalf("app db: %v (role %s + password?)", err, appUser)
 	}
 	t.Cleanup(func() { appDB.Close() })
 	return appDB, ownerDB

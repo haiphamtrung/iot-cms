@@ -3,7 +3,8 @@
 test:
 	cd api && go test ./...
 
-# Integration: cần Docker daemon (testcontainers TimescaleDB). SPEC §10.1.
+# Integration (SPEC §10.1): TEST_DATABASE_URL (owner DSN) đặt sẵn → dùng luôn (CI);
+# không có env → testcontainers TimescaleDB, cần Docker daemon.
 test-integration:
 	cd api && go test -tags integration ./internal/integration/
 
