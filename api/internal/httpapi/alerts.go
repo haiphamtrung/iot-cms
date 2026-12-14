@@ -55,10 +55,6 @@ func (s *Server) handleAckAlert(w http.ResponseWriter, r *http.Request) {
 
 // handleAlertStream: GET /api/v1/alerts/stream — SSE stream alert realtime per
 // tenant (SPEC §8). JWT auth qua authed middleware. Server giữ connection,
-// Hub push event khi Engine fire alert. Không dùng polling DB.
-
-// handleAlertStream: GET /api/v1/alerts/stream — SSE stream alert realtime per
-// tenant (SPEC §8). JWT auth qua authed middleware. Server giữ connection,
 // Hub push event khi Engine fire alert.
 func (s *Server) handleAlertStream(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
@@ -70,10 +66,14 @@ func (s *Server) handleAlertStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
-	w.WriteHeader(http.StatusOK)
 
+	// Subscribe TRƯỚC WriteHeader: client nhận headers là fire được ingest
+	// ngay — nếu Subscribe sau, event đầu có thể publish trước khi sub
+	// kịp đăng ký và bị mất.
 	events, unsub := s.hub.Subscribe(claimsFrom(r).TenantID)
 	defer unsub()
+
+	w.WriteHeader(http.StatusOK)
 
 	ctx := r.Context()
 	// heartbeat mỗi 30s để giữ connection qua proxy/LB

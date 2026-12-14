@@ -877,13 +877,17 @@ func TestAlertStreamSSE(t *testing.T) {
 	ts := httptest.NewServer(srv.Routes())
 	defer ts.Close()
 
+	// DisableKeepAlives: Body.Close() đóng hẳn TCP conn → server ctx cancel,
+	// handler SSE thoát, ts.Close() không bị block chờ handler.
+	sseClient := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+
 	openStream := func(tok string) *http.Response {
 		req, err := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/alerts/stream", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		req.Header.Set("Authorization", "Bearer "+tok)
-		resp, err := ts.Client().Do(req)
+		resp, err := sseClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -899,7 +903,9 @@ func TestAlertStreamSSE(t *testing.T) {
 	}
 
 	respA := openStream(mkTok(a, "admin"))
+	defer respA.Body.Close()
 	respB := openStream(mkTok(b, "admin"))
+	defer respB.Body.Close()
 
 	// fire alert thật cho tenant A qua webhook ingest
 	topic := fmt.Sprintf("tenants/%d/devices/%d/telemetry", a.TenantID, a.DeviceID)
@@ -914,25 +920,41 @@ func TestAlertStreamSSE(t *testing.T) {
 
 	// tenant A phải nhận được event alert qua SSE trong 5s
 
-	// đọc hết frame SSE đầu tiên: event: / id: / data: / blank
-	readLine := func(r *http.Response, timeout time.Duration) (string, error) {
-		type result struct {
-			line string
-			err  error
-		}
-		ch := make(chan result, 1)
+	// Đọc từng dòng qua MỘT bufio.Reader chung cho mỗi response, chạy trong
+	// 1 goroutine duy nhất cả vòng đời test. Trước đây mỗi lần readLine tạo
+	// goroutine + bufio.NewReader mới: reader mới chỉ thấy phần body CHƯA đọc
+	// — dòng đã đọc trước timeout (vd heartbeat 30s) bị mất trong buffer reader
+	// cũ, và reader cũ còn giữ conn → dễ deadlock khi Close.
+	newLineReader := func(r *http.Response) (<-chan string, <-chan error) {
+		lines := make(chan string, 64)
+		errs := make(chan error, 1)
 		go func() {
 			br := bufio.NewReader(r.Body)
-			line, err := br.ReadString(10)
-			ch <- result{line, err}
+			for {
+				line, err := br.ReadString(10)
+				if line != "" {
+					lines <- line
+				}
+				if err != nil {
+					errs <- err
+					return
+				}
+			}
 		}()
+		return lines, errs
+	}
+	readLine := func(lines <-chan string, errs <-chan error, timeout time.Duration) (string, error) {
 		select {
-		case res := <-ch:
-			return res.line, res.err
+		case line := <-lines:
+			return line, nil
+		case err := <-errs:
+			return "", err
 		case <-time.After(timeout):
 			return "", fmt.Errorf("timeout")
 		}
 	}
+
+	linesA, errsA := newLineReader(respA)
 
 	var dataLine string
 	deadline := time.Now().Add(5 * time.Second)
@@ -941,13 +963,30 @@ func TestAlertStreamSSE(t *testing.T) {
 		if rem <= 0 {
 			t.Fatal("tenant A không nhận SSE data: trong 5s")
 		}
-		line, err := readLine(respA, rem)
+		line, err := readLine(linesA, errsA, rem)
 		if err != nil {
 			t.Fatalf("tenant A không nhận SSE event: %v", err)
 		}
 		if strings.HasPrefix(line, "data: ") {
 			dataLine = line
 			break
+		}
+	}
+	// Đọc tenant B với cùng pattern (1 reader chung), kiểm tra isolation:
+	// không được có dòng data: nào của tenant A lọt sang.
+	linesB, errsB := newLineReader(respB)
+	bDeadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		rem := time.Until(bDeadline)
+		if rem <= 0 {
+			break // hết cửa sổ mà không thấy data: → isolation OK
+		}
+		line, err := readLine(linesB, errsB, rem)
+		if err != nil {
+			break // timeout/err = không nhận được gì → isolation OK
+		}
+		if strings.HasPrefix(line, "data: ") {
+			t.Fatalf("tenant B nhận được event dù không có alert nào — isolation lỗi: %q", line)
 		}
 	}
 	respA.Body.Close()
@@ -976,8 +1015,4 @@ func TestAlertStreamSSE(t *testing.T) {
 		t.Fatal("không tìm thấy data: trong frame SSE")
 	}
 
-	// tenant B không nhận event của tenant A: thử đọc với timeout ngắn
-	if _, lerr := readLine(respB, 500*time.Millisecond); lerr == nil {
-		t.Fatal("tenant B nhận được event dù không có alert nào — isolation lỗi")
-	}
 }
