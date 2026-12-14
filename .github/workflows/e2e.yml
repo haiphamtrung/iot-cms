@@ -32,7 +32,12 @@ jobs:
           INGEST_SHARED_SECRET=${INGEST_SHARED_SECRET}
           ENVF
           docker compose up -d --wait --wait-timeout 240 \
-            timescale migrate api emqx
+            timescale migrate api emqx || {
+              echo '--- compose up failed, dump migrate logs ---'
+              docker compose logs migrate
+              docker compose logs timescale | tail -30
+              exit 1
+            }
 
       - name: emqx ready
         run: |
