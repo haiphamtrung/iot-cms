@@ -3,6 +3,17 @@
 ## [Unreleased]
 
 ### Fixed
+- **EMQX bridge không gửi query string** (root cause 401, debug run
+  49268358645 `got len=0`): webhook bridge 5.x chỉ dùng host/path của `url`,
+  `?key=` trong url bridge bị bỏ → secret phải nằm trong **body** JSON field
+  `"key"` (nơi EMQX template interpolate được). `emqx.conf.tpl` chuyển secret
+  vào body; `handleMqttIngest` decode body trước, nhận key từ query `?key=`
+  (probe/curl tay) hoặc body `key`. E2E compose xanh: `rows=2`,
+  `E2E PASS: 2 measurements qua EMQX bridge` (run 49269343131).
+- **mqtt-auth RLS**: query `device_tokens` trong `/internal/mqtt-auth` bọc
+  `withTenant` — fix reject connect đúng token (run ee1d2a0).
+- **Alias `iotcms-api`** chuyển từ service `emqx` sang service `api` (EMQX
+  resolve alias sai → econnrefused).
 - **EMQX bridge secret không interpolate** (E2E run 49265358887): EMQX giữ
   literal `${INGEST_SHARED_SECRET}` trong URL bridge của file `emqx.conf`
   import (secret "thật" dài 125 ký tự = cả chuỗi chứa `${topic}`/`${payload}`)
