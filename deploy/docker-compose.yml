@@ -36,14 +36,6 @@ services:
     # Tag '5' trần không tồn tại trên Docker Hub (image chỉ có tag semver
     # kiểu 5.10.6) — ghim version cụ thể để compose build/pull không fail.
     image: emqx/emqx:5.10.6
-    # alias 'iotcms-api': EMQX resolve http://iotcms-api:8080. Nếu dùng tên
-    # 'api' thì alias/hostname service có thể xung đột với network name và
-    # nxdomain (run 49257543125: connector webhook start_resource_failed
-    # reason nxdomain vì api chưa resolve lúc EMQX boot).
-    networks:
-      default:
-        aliases:
-          - iotcms-api
     environment:
       EMQX_NODE__NAME: emqx@iot-cms
       # Image enterprise validate schema qua boot escript đọc từ
