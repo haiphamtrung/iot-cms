@@ -283,6 +283,12 @@ jobs:
           fi
           # cho bridge + webhook chạy xong
           sleep 5
+          # Dump URL bridge đã render ĐÚNG trong container (resource_id lỗi
+          # action:http:ingest:... xác nhận connector đã load nhưng POST
+          # nhận 401 dù probe thẳng 200 -> nghi URL render khác probe).
+          echo '==== rendered bridge URL trong container ===='
+          docker compose -f deploy/docker-compose.yml exec -T emqx sh -c \
+            "grep -o 'mqtt-ingest[^\"]*' /opt/emqx/etc/emqx.conf.rendered 2>/dev/null || grep -o 'mqtt-ingest[^\"]*' /opt/emqx/etc/emqx.conf" | head -2
           ROWS=$(docker compose -f deploy/docker-compose.yml exec -T timescale psql -U iotcms -d iotcms -tAc \
             "SELECT count(*) FROM measurements WHERE tenant_id=${TENANT} AND device_id=${DEV} AND metric_key IN ('temp','hum')")
           # probe-1 từ direct webhook probe cũng phải có (xác nhận endpoint OK)
