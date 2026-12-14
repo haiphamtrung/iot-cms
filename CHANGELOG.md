@@ -7,7 +7,10 @@
   một lần cho cả package (`sync.Once`) — trước đây mỗi test tự migrate lại trên
   cùng DB nên fail `relation "tenants" already exists`; 0004 chạy từng statement
   qua `splitStatements` ngoài implicit transaction vì TimescaleDB reject
-  `CREATE MATERIALIZED VIEW ... WITH DATA` trong transaction block.
+  `CREATE MATERIALIZED VIEW ... WITH DATA` trong transaction block; không
+  `DROP SCHEMA public` trước migrate (TimescaleDB giữ object trong
+  `timescaledb_internal`, drop public xong CREATE EXTENSION fail "extension has
+  already been loaded with another version").
 
 ### Changed
 - Migrations (0002/0003) + SPEC §3/§6/§10.1: RLS `measurements` gắn ngay ở 0002

@@ -128,12 +128,10 @@ func migrateShared(ownerDSN string) error {
 		return err
 	}
 	defer adm.Close()
-	if _, err := adm.ExecContext(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
-		return fmt.Errorf("reset schema: %w", err)
-	}
-	if _, err := adm.ExecContext(ctx, `CREATE EXTENSION IF NOT EXISTS timescaledb`); err != nil {
-		return fmt.Errorf("extension: %w", err)
-	}
+	// Không DROP SCHEMA public — TimescaleDB cài object vào schema
+	// `timescaledb_internal` bên ngoài public, drop public rồi chạy lại
+	// CREATE EXTENSION sẽ fail "extension has already been loaded with
+	// another version". 0002 dùng CREATE IF NOT EXISTS nên chạy lại an toàn.
 	// 0001-0003 chạy bình thường; 0004 chạy riêng, từng statement ngoài
 	// transaction block (golang-migrate thật cũng vậy).
 	migs, err := readMigrationsFiles()
