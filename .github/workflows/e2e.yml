@@ -31,13 +31,123 @@ jobs:
           JWT_SECRET=${JWT_SECRET}
           INGEST_SHARED_SECRET=${INGEST_SHARED_SECRET}
           ENVF
+          # Không up service `migrate`: golang-migrate chạy mỗi file trong 1
+          # transaction block → migration 0004 fail "CREATE MATERIALIZED VIEW
+          # ... WITH DATA cannot run inside a transaction block" (integration
+          # test đã gặp và né bằng cùng cách bên dưới). Migrations chạy qua
+          # helper Go ngay sau đây, rồi mới up phần còn lại.
           docker compose up -d --wait --wait-timeout 240 \
-            timescale migrate api emqx || {
-              echo '--- compose up failed, dump migrate logs ---'
-              docker compose logs migrate
-              docker compose logs timescale | tail -30
+            timescale || {
+              echo '--- compose up failed, dump timescale logs ---'
+              docker compose logs timescale | tail -40
               exit 1
             }
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: api/go.mod
+          cache-dependency-path: api/go.sum
+
+      - name: run migrations (Go helper, statement-by-statement)
+        working-directory: api
+        env:
+          TEST_DATABASE_URL: postgres://iotcms:iotcms@localhost:5432/iotcms?sslmode=disable
+        run: |
+          # Reuse logic migrateShared trong integration test: 0001-0003 chạy
+          # nguyên file, 0004 chạy từng statement ngoài transaction block,
+          # rồi ALTER ROLE iotcms_app đặt password cho role runtime.
+          cat > /tmp/migrate_main.go <<'GOEOF'
+          package main
+
+          import (
+              "context"
+              "database/sql"
+              "fmt"
+              "os"
+              "strings"
+
+              _ "github.com/lib/pq"
+          )
+
+          func main() {
+              dsn := os.Getenv("TEST_DATABASE_URL")
+              if dsn == "" {
+                  fmt.Fprintln(os.Stderr, "TEST_DATABASE_URL required")
+                  os.Exit(1)
+              }
+              adm, err := sql.Open("postgres", dsn)
+              if err != nil {
+                  fmt.Fprintln(os.Stderr, err)
+                  os.Exit(1)
+              }
+              defer adm.Close()
+              ctx := context.Background()
+              files := []string{
+                  "migrations/0001_init.up.sql",
+                  "migrations/0002_timescale.up.sql",
+                  "migrations/0003_rls.up.sql",
+                  "migrations/0004_cagg.up.sql",
+              }
+              for _, f := range files[:len(files)-1] {
+                  b, err := os.ReadFile(f)
+                  if err != nil {
+                      fmt.Fprintln(os.Stderr, err)
+                      os.Exit(1)
+                  }
+                  if _, err := adm.ExecContext(ctx, string(b)); err != nil {
+                      fmt.Fprintf(os.Stderr, "migration %s: %v\n", f, err)
+                      os.Exit(1)
+                  }
+              }
+              b, err := os.ReadFile(files[len(files)-1])
+              if err != nil {
+                  fmt.Fprintln(os.Stderr, err)
+                  os.Exit(1)
+              }
+              txt := strings.ReplaceAll(string(b), "\r\n", "\n")
+              for _, chunk := range strings.Split(txt, ";") {
+                  var kept []string
+                  for _, line := range strings.Split(chunk, "\n") {
+                      if strings.HasPrefix(strings.TrimSpace(line), "--") {
+                          continue
+                      }
+                      kept = append(kept, line)
+                  }
+                  stmt := strings.TrimSpace(strings.Join(kept, "\n"))
+                  if stmt == "" {
+                      continue
+                  }
+                  if _, err := adm.ExecContext(ctx, stmt); err != nil {
+                      fmt.Fprintf(os.Stderr, "migration 0004 stmt %q: %v\n", stmt[:min(60, len(stmt))], err)
+                      os.Exit(1)
+                  }
+              }
+              if _, err := adm.ExecContext(ctx, "ALTER ROLE iotcms_app LOGIN PASSWORD 'appsecret'"); err != nil {
+                  fmt.Fprintln(os.Stderr, err)
+                  os.Exit(1)
+              }
+              fmt.Println("migrations ok")
+          }
+
+          func min(a, b int) int { if a < b { return a }; return b }
+          GOEOF
+          # go run ngoài module sẽ thiếu deps của api — chạy trong module api.
+          # KHÔNG dùng tag `ignore`: Go không cho phép `-tags ignore` build
+          # package có constraint ignore (đã thử, fail). File chỉ tồn tại trên
+          # runner, không commit nên không ảnh hưởng repo.
+          mkdir -p cmd/tools/e2emigrate
+          cp /tmp/migrate_main.go cmd/tools/e2emigrate/main.go
+          go run ./cmd/tools/e2emigrate
+
+      - name: compose up api + emqx (sau khi có schema)
+        working-directory: deploy
+        run: |
+          docker compose up -d --wait --wait-timeout 240 api emqx || {
+            echo '--- compose up failed, dump api logs ---'
+            docker compose logs api | tail -40
+            docker compose logs emqx | tail -40
+            exit 1
+          }
 
       - name: emqx ready
         run: |
