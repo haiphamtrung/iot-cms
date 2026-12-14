@@ -225,8 +225,8 @@ jobs:
           DEV=$(docker compose -f deploy/docker-compose.yml exec -T timescale psql -U iotcms -d iotcms -tAc "SELECT id FROM devices WHERE name='e2e-dev'")
           echo "tenant=$TENANT device=$DEV"
           # SPEC §5 payload format (v0.2.4)
-          # Fail -> dump api/emqx logs rồi exit 1 (step này không if: always(),
-          # nhưng dump bên trong sẽ chạy trước khi fail).
+          # Fail -> dump api/emqx logs ngay trong step (trace authn/bridge),
+          # rồi mới exit 1.
           if ! mosquitto_pub -h localhost -p 1883 \
             -u "${TENANT}:${DEV}" -P 'e2e-token-123' \
             -t "tenants/${TENANT}/devices/${DEV}/telemetry" \
