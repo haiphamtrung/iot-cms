@@ -154,12 +154,22 @@ func migrateShared(ownerDSN string) error {
 	return nil
 }
 
-// splitStatements tách SQL thành từng statement chạy riêng (bỏ comment/empty).
-// Đơn giản có chủ đích: migration 0004 không chứa $$ function body.
+// splitStatements tách SQL thành từng statement để chạy riêng lẻ (mỗi statement
+// một implicit transaction — CREATE MATERIALIZED VIEW ... WITH DATA không được
+// phép trong transaction block). Bỏ comment line `-- ...` ở đầu từng chunk vì
+// comment tiếng Việt không dấu có thể chứa ký tự Postgres từ chối nếu giữ lại
+// lẫn vào statement.
 func splitStatements(sqlText string) []string {
 	var out []string
 	for _, chunk := range strings.Split(sqlText, ";") {
-		trimmed := strings.TrimSpace(chunk)
+		var kept []string
+		for _, line := range strings.Split(chunk, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "--") {
+				continue
+			}
+			kept = append(kept, line)
+		}
+		trimmed := strings.TrimSpace(strings.Join(kept, "\n"))
 		if trimmed == "" {
 			continue
 		}

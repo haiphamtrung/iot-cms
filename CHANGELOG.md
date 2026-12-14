@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 ### Fixed
+- Test helper `splitStatements`: bỏ comment line `-- ...` trước khi exec từng
+  statement — comment tiếng Việt lẫn vào chunk khiến Postgres báo
+  `syntax error at or near "bật"` (CI fail lần 9).
 - Migration 0004: TimescaleDB từ chối `CREATE MATERIALIZED VIEW` trên hypertable
   đã enable RLS ("cannot create continuous aggregate on hypertable with row
   security") — 0002 đã gắn RLS cho measurements nên 0004 giờ tạm
