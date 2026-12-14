@@ -266,4 +266,9 @@ jobs:
 
       - name: api logs (bridge trace)
         if: always()
-        run: docker compose -f deploy/docker-compose.yml logs api | tail -40
+        run: |
+          docker compose -f deploy/docker-compose.yml logs api | tail -40
+          # EMQX log không attach vào step nào khác khi publish fail sớm —
+          # dump broker-side view (connect reject, rule/bridge errors) ở đây.
+          echo "==== emqx logs ===="
+          docker compose -f deploy/docker-compose.yml logs emqx | grep -v econnrefused | tail -60 || true
