@@ -28,7 +28,9 @@ services:
       - "up"
 
   emqx:
-    image: emqx/emqx:5
+    # Tag '5' trần không tồn tại trên Docker Hub (image chỉ có tag semver
+    # kiểu 5.10.6) — ghim version cụ thể để compose build/pull không fail.
+    image: emqx/emqx:5.10.6
     environment:
       EMQX_NODE__NAME: emqx@iot-cms
       # Render ${INGEST_SHARED_SECRET} trong URL rule engine data bridge.
