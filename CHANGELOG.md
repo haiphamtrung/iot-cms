@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed
+- Integration test với `TEST_DATABASE_URL` (CI service container): setup chung
+  một lần cho cả package (`sync.Once`) — trước đây mỗi test tự migrate lại trên
+  cùng DB nên fail `relation "tenants" already exists`; 0004 chạy từng statement
+  qua `splitStatements` ngoài implicit transaction vì TimescaleDB reject
+  `CREATE MATERIALIZED VIEW ... WITH DATA` trong transaction block.
+
 ### Changed
 - Migrations (0002/0003) + SPEC §3/§6/§10.1: RLS `measurements` gắn ngay ở 0002
   (chỉ `USING`, không `WITH CHECK`/`FORCE`) — TimescaleDB bản mới bật columnstore

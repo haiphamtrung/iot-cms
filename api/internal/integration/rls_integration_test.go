@@ -10,11 +10,12 @@ package integration
 import (
 	"context"
 	"database/sql"
-	"os"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -44,7 +45,10 @@ func startTimescale(t *testing.T) (appDB, ownerDB *sql.DB) {
 	ctx := context.Background()
 
 	if dsn := os.Getenv("TEST_DATABASE_URL"); dsn != "" {
-		return setupFromExistingDSN(t, dsn)
+		// DB test dùng chung cho mọi test trong package (service container):
+		// reset schema sạch rồi migrate lại một lần (sync.Once).
+		setupShared(t, dsn)
+		return openPair(t, dsn)
 	}
 
 	c, err := tcpostgres.Run(ctx,
@@ -97,29 +101,73 @@ func startTimescale(t *testing.T) (appDB, ownerDB *sql.DB) {
 	return openPair(t, ownerDSN)
 }
 
-// setupFromExistingDSN dùng DB có sẵn (CI service container): TEST_DATABASE_URL
-// là DSN owner; chạy migrations + đặt password role app, rồi mở 2 connection.
-func setupFromExistingDSN(t *testing.T, ownerDSN string) (appDB, ownerDB *sql.DB) {
-	t.Helper()
-	ctx := context.Background()
+// setupShared dùng DB có sẵn (CI service container): reset schema + chạy
+// migrations + đặt password role app đúng MỘT lần cho cả package (mỗi test
+// trước đây tự migrate lại sẽ fail "relation already exists"; 0004 cũng không
+// chạy được khi gộp nhiều statement vào 1 implicit transaction vì
+// CREATE MATERIALIZED VIEW ... WITH DATA không nằm trong transaction block).
+var (
+	sharedOnce sync.Once
+	sharedErr  error
+)
 
+func setupShared(t *testing.T, ownerDSN string) {
+	t.Helper()
+	sharedOnce.Do(func() {
+		sharedErr = migrateShared(ownerDSN)
+	})
+	if sharedErr != nil {
+		t.Fatalf("shared DB setup: %v", sharedErr)
+	}
+}
+
+func migrateShared(ownerDSN string) error {
+	ctx := context.Background()
 	adm, err := sql.Open("postgres", ownerDSN)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	defer adm.Close()
-	if _, err := adm.ExecContext(ctx, `CREATE EXTENSION IF NOT EXISTS timescaledb`); err != nil {
-		t.Fatalf("extension: %v", err)
+	if _, err := adm.ExecContext(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
+		return fmt.Errorf("reset schema: %w", err)
 	}
-	for _, m := range readMigrations(t) {
+	if _, err := adm.ExecContext(ctx, `CREATE EXTENSION IF NOT EXISTS timescaledb`); err != nil {
+		return fmt.Errorf("extension: %w", err)
+	}
+	// 0001-0003 chạy bình thường; 0004 chạy riêng, từng statement ngoài
+	// transaction block (golang-migrate thật cũng vậy).
+	migs, err := readMigrationsFiles()
+	if err != nil {
+		return err
+	}
+	for _, m := range migs[:3] {
 		if _, err := adm.ExecContext(ctx, m); err != nil {
-			t.Fatalf("migration: %v", err)
+			return fmt.Errorf("migration: %w", err)
+		}
+	}
+	for _, stmt := range splitStatements(migs[3]) {
+		if _, err := adm.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("migration 0004: %w", err)
 		}
 	}
 	if _, err := adm.ExecContext(ctx, fmt.Sprintf("ALTER ROLE %s LOGIN PASSWORD '%s'", appUser, appPass)); err != nil {
-		t.Fatal(err)
+		return err
 	}
-	return openPair(t, ownerDSN)
+	return nil
+}
+
+// splitStatements tách SQL thành từng statement chạy riêng (bỏ comment/empty).
+// Đơn giản có chủ đích: migration 0004 không chứa $$ function body.
+func splitStatements(sqlText string) []string {
+	var out []string
+	for _, chunk := range strings.Split(sqlText, ";") {
+		trimmed := strings.TrimSpace(chunk)
+		if trimmed == "" {
+			continue
+		}
+		out = append(out, trimmed)
+	}
+	return out
 }
 
 // openPair mở ownerDB (owner) + appDB (role iotcms_app, đổi user/password trong DSN).
@@ -152,6 +200,20 @@ func replacePassword(dsn, from, to string) string {
 
 func readMigrations(t *testing.T) []string {
 	t.Helper()
+	out, err := readMigrationsFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func readFile(p string) ([]byte, error) {
+	return os.ReadFile(p)
+}
+
+// readMigrationsFiles đọc 4 file migration.up.sql (bản không cần *testing.T,
+// dùng cho migrateShared chạy trong sync.Once).
+func readMigrationsFiles() ([]string, error) {
 	var out []string
 	for _, f := range []string{
 		"../../migrations/0001_init.up.sql",
@@ -161,15 +223,11 @@ func readMigrations(t *testing.T) []string {
 	} {
 		b, err := readFile(f)
 		if err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
 		out = append(out, string(b))
 	}
-	return out
-}
-
-func readFile(p string) ([]byte, error) {
-	return os.ReadFile(p)
+	return out, nil
 }
 
 // seedTenant tạo tenant + device + user admin, trả về thông tin.
