@@ -3,6 +3,13 @@
 ## [Unreleased]
 
 ### Fixed
+- Integration test vẫn fail lần 14 trên DB dùng chung: `seedTenant` giờ gắn UUID
+  vào name (mọi lần chạy test không đụng unique key tenants/devices/users/tokens,
+  bỏ hết ON CONFLICT vì không còn cần); metric_key các test dùng UUID riêng
+  (`iso-…`, `priv-…`, `failclosed-…`); fail-closed test lọc
+  `metric_key LIKE 'failclosed-%'`; TestRLSContinuousAggregateIsolation dùng
+  closure `countAggFor(tenantID, devices...)` — mỗi tenant phải thấy đúng 1
+  bucket của device mình khi query view qua InTx.
 - Integration test không độc lập với dữ liệu tích luỹ trên DB dùng chung (CI fail
   lần 13): `countMeasurements` giờ lọc theo `metric_key` (TestRLSReadIsolation dùng
   key riêng `iso`); TestRLSFailClosedWithoutTenantCtx query có filter

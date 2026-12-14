@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -252,35 +254,33 @@ type seed struct {
 	UserID   int64
 }
 
-func seedTenant(t *testing.T, ownerDB *sql.DB, name string) seed {
+func seedTenant(t *testing.T, ownerDB *sql.DB, base string) seed {
 	t.Helper()
+	// DB dùng chung giữa các test (sync.Once): name gắn UUID để mỗi lần chạy
+	// test (kể cả chạy lại trên cùng service container) không đụng unique key.
+	name := base + "-" + uuid.NewString()[:8]
 	ctx := context.Background()
-	// DB dùng chung giữa các test (sync.Once) nên phải idempotent:
-	// ON CONFLICT trả về row hiện có, không INSERT trùng unique key.
 	var s seed
 	if err := ownerDB.QueryRowContext(ctx,
-		`INSERT INTO tenants (name) VALUES ($1) ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id`,
+		`INSERT INTO tenants (name) VALUES ($1) RETURNING id`,
 		name).Scan(&s.TenantID); err != nil {
 		t.Fatal(err)
 	}
 	if err := ownerDB.QueryRowContext(ctx,
-		`INSERT INTO devices (tenant_id, name) VALUES ($1, $2)
-		 ON CONFLICT (tenant_id, name) DO UPDATE SET name = EXCLUDED.name RETURNING id`,
+		`INSERT INTO devices (tenant_id, name) VALUES ($1, $2) RETURNING id`,
 		s.TenantID, "dev-1").Scan(&s.DeviceID); err != nil {
 		t.Fatal(err)
 	}
 	s.Token = "tok-" + name
 	if _, err := ownerDB.ExecContext(ctx,
-		`INSERT INTO device_tokens (device_id, tenant_id, token_hash) VALUES ($1, $2, $3)
-		 ON CONFLICT (token_hash) DO NOTHING`,
+		`INSERT INTO device_tokens (device_id, tenant_id, token_hash) VALUES ($1, $2, $3)`,
 		s.DeviceID, s.TenantID, auth.HashToken(s.Token)); err != nil {
 		t.Fatal(err)
 	}
 	s.Email = name + "@example.com"
 	s.Pass = "pw-" + name
 	if err := ownerDB.QueryRowContext(ctx,
-		`INSERT INTO users (tenant_id, email, password_hash, role) VALUES ($1, $2, $3, 'admin')
-		 ON CONFLICT (email) DO UPDATE SET tenant_id = EXCLUDED.tenant_id, email = EXCLUDED.email RETURNING id`,
+		`INSERT INTO users (tenant_id, email, password_hash, role) VALUES ($1, $2, $3, 'admin') RETURNING id`,
 		s.TenantID, s.Email, auth.HashToken(s.Pass)).Scan(&s.UserID); err != nil {
 		t.Fatal(err)
 	}
@@ -316,14 +316,17 @@ func TestRLSReadIsolation(t *testing.T) {
 	appDB, ownerDB := startTimescale(t)
 	a := seedTenant(t, ownerDB, "tenantA")
 	b := seedTenant(t, ownerDB, "tenantB")
-	insertMeasurement(t, ownerDB, a, "iso", 20)
-	insertMeasurement(t, ownerDB, a, "iso", 21)
-	insertMeasurement(t, ownerDB, b, "iso", 30)
+	// metric_key có UUID riêng: DB dùng chung tích luỹ rows từ lần chạy trước
+	// trên cùng tenant name nên không thể dùng key cố định để assert count.
+	key := "iso-" + uuid.NewString()
+	insertMeasurement(t, ownerDB, a, key, 20)
+	insertMeasurement(t, ownerDB, a, key, 21)
+	insertMeasurement(t, ownerDB, b, key, 30)
 
-	if got := countMeasurements(t, appDB, a.TenantID, "iso"); got != 2 {
+	if got := countMeasurements(t, appDB, a.TenantID, key); got != 2 {
 		t.Fatalf("tenant A sees %d measurements, want 2", got)
 	}
-	if got := countMeasurements(t, appDB, b.TenantID, "iso"); got != 1 {
+	if got := countMeasurements(t, appDB, b.TenantID, key); got != 1 {
 		t.Fatalf("tenant B sees %d measurements, want 1", got)
 	}
 }
@@ -334,12 +337,14 @@ func TestRLSReadIsolation(t *testing.T) {
 func TestRLSMeasurementsPrivileges(t *testing.T) {
 	appDB, ownerDB := startTimescale(t)
 	a := seedTenant(t, ownerDB, "tenantA")
-	insertMeasurement(t, ownerDB, a, "temp", 20)
+	// UUID riêng cho key để count cuối test không lẫn rows các test khác.
+	key := "priv-" + uuid.NewString()
+	insertMeasurement(t, ownerDB, a, key, 20)
 
 	// UPDATE phải bị reject (không có quyền).
 	err := db.InTx(context.Background(), appDB, a.TenantID, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(context.Background(),
-			`UPDATE measurements SET value = 99 WHERE metric_key = 'temp'`)
+			`UPDATE measurements SET value = 99 WHERE metric_key = $1`, key)
 		return err
 	})
 	if err == nil {
@@ -348,13 +353,13 @@ func TestRLSMeasurementsPrivileges(t *testing.T) {
 	// DELETE cũng phải bị reject.
 	err = db.InTx(context.Background(), appDB, a.TenantID, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(context.Background(),
-			`DELETE FROM measurements WHERE metric_key = 'temp'`)
+			`DELETE FROM measurements WHERE metric_key = $1`, key)
 		return err
 	})
 	if err == nil {
 		t.Fatal("expected DELETE on measurements rejected (no privilege)")
 	}
-	if got := countMeasurements(t, ownerDB, a.TenantID, "temp"); got != 1 {
+	if got := countMeasurements(t, ownerDB, a.TenantID, key); got != 1 {
 		t.Fatalf("tenant A has %d rows, want 1", got)
 	}
 }
@@ -363,13 +368,17 @@ func TestRLSMeasurementsPrivileges(t *testing.T) {
 func TestRLSFailClosedWithoutTenantCtx(t *testing.T) {
 	appDB, ownerDB := startTimescale(t)
 	a := seedTenant(t, ownerDB, "tenantA")
-	insertMeasurement(t, ownerDB, a, "temp", 20)
+	insertMeasurement(t, ownerDB, a, "failclosed-"+uuid.NewString(), 20)
 
-	// Query trực tiếp KHÔNG qua InTx (không SET tenant) nhưng có filter
-	// theo tenant_id — nếu RLS không fail-closed thì vẫn thấy row tenant A.
+	// Query trực tiếp KHÔNG qua InTx (không SET tenant). Nếu RLS không
+	// fail-closed thì policy NULL = tenant_id trả 0 rows nhưng câu query vẫn
+	// chạy; dùng filter tenant_id để nếu policy rò thì vẫn thấy rows.
+	// Lưu ý: policy tenant_isolation_measurements CHỈ có USING — không có
+	// WITH CHECK nên Postgres mặc định WITH CHECK = true; đây là hành vi đã
+	// biết (SPEC §3, compensating control ở tầng Go API + REVOKE UPDATE/DELETE).
 	var n int
 	if err := appDB.QueryRowContext(context.Background(),
-		`SELECT count(*) FROM measurements WHERE tenant_id = $1`, a.TenantID).Scan(&n); err != nil {
+		`SELECT count(*) FROM measurements WHERE metric_key LIKE 'failclosed-%'`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 0 {
