@@ -1,0 +1,100 @@
+name: e2e-compose
+on:
+  workflow_dispatch:
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: compose up (timescale + migrate + api + emqx)
+        working-directory: deploy
+        env:
+          POSTGRES_USER: iotcms
+          POSTGRES_PASSWORD: iotcms
+          APP_DB_PASSWORD: appsecret
+          JWT_SECRET: e2e-jwt-secret
+          INGEST_SHARED_SECRET: changeme-ingest
+        run: |
+          # compose interpolate ${VAR} từ .env trong working directory, không
+          # tự thấy env của step khi interpolate (chỉ khi export) — tạo .env.
+          cat > .env <<ENVF
+          POSTGRES_USER=${POSTGRES_USER}
+          POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+          APP_DB_PASSWORD=${APP_DB_PASSWORD}
+          JWT_SECRET=${JWT_SECRET}
+          INGEST_SHARED_SECRET=${INGEST_SHARED_SECRET}
+          ENVF
+          docker compose up -d --wait --wait-timeout 240 \
+            timescale migrate api emqx
+
+      - name: emqx ready
+        run: |
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:18083/status >/dev/null 2>&1; then echo emqx-up; break; fi
+            sleep 5
+          done
+          curl -sf http://localhost:18083/status || (docker compose -f deploy/docker-compose.yml logs emqx | tail -60; exit 1)
+
+      - name: seed tenant + device + token
+        working-directory: deploy
+        env:
+          PGPASSWORD: iotcms
+        run: |
+          docker compose -f deploy/docker-compose.yml exec -T timescale psql -U iotcms -d iotcms -v ON_ERROR_STOP=1 <<'SQL'
+          -- owner role bypass FORCE RLS: seed trực tiếp
+          INSERT INTO tenants (name) VALUES ('e2e');
+          INSERT INTO devices (tenant_id, name) VALUES
+            ((SELECT id FROM tenants WHERE name='e2e'), 'e2e-dev');
+          -- sha256('e2e-token-123') hex — trùng auth.HashToken của Go API
+          INSERT INTO device_tokens (device_id, tenant_id, token_hash)
+          VALUES (
+            (SELECT id FROM devices WHERE name='e2e-dev'),
+            (SELECT id FROM tenants WHERE name='e2e'),
+            '82df77f2e0fbe3106be005faceaa05f08e5ef40c835979a3b49810c838d7530d'
+          );
+          SQL
+
+      - name: publish MQTT -> bridge -> ingest -> assert row
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq mosquitto-clients >/dev/null
+          TENANT=$(docker compose -f deploy/docker-compose.yml exec -T timescale psql -U iotcms -d iotcms -tAc "SELECT id FROM tenants WHERE name='e2e'")
+          DEV=$(docker compose -f deploy/docker-compose.yml exec -T timescale psql -U iotcms -d iotcms -tAc "SELECT id FROM devices WHERE name='e2e-dev'")
+          echo "tenant=$TENANT device=$DEV"
+          # SPEC §5 payload format (v0.2.4)
+          mosquitto_pub -h localhost -p 1883 \
+            -u "${TENANT}:${DEV}" -P 'e2e-token-123' \
+            -t "tenants/${TENANT}/devices/${DEV}/telemetry" \
+            -m '{"metrics":[{"metric_key":"temp","value":27.5},{"metric_key":"hum","value":60}]}' \
+            -q 1
+          # cho bridge + webhook chạy xong
+          sleep 5
+          ROWS=$(docker compose -f deploy/docker-compose.yml exec -T timescale psql -U iotcms -d iotcms -tAc \
+            "SELECT count(*) FROM measurements WHERE tenant_id=${TENANT} AND device_id=${DEV} AND metric_key IN ('temp','hum')")
+          echo "rows=$ROWS"
+          docker compose -f deploy/docker-compose.yml exec -T timescale psql -U iotcms -d iotcms -c \
+            "SELECT metric_key, value FROM measurements WHERE tenant_id=${TENANT} ORDER BY ts"
+          [ "$ROWS" = "2" ] || { echo "E2E FAIL: want 2 rows, got $ROWS"; exit 1; }
+          echo "E2E PASS: 2 measurements qua EMQX bridge"
+
+      - name: rule engine resolves INGEST_SHARED_SECRET
+        run: |
+          # secret đúng (changeme-ingest từ env compose) -> không phải 401.
+          # 401 nghĩa là EMQX gửi literal '${INGEST_SHARED_SECRET}'.
+          CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+            "http://localhost:8080/internal/mqtt-ingest?key=changeme-ingest" \
+            -H 'content-type: application/json' \
+            -d '{"topic":"tenants/1/devices/1/telemetry","payload":"{}"}')
+          echo "correct-secret -> $CODE (want 404 device-not-found, NOT 401)"
+          [ "$CODE" != "401" ] || exit 1
+          BAD=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+            "http://localhost:8080/internal/mqtt-ingest?key=wrong" \
+            -H 'content-type: application/json' \
+            -d '{"topic":"tenants/1/devices/1/telemetry","payload":"{}"}')
+          echo "wrong-secret -> $BAD (want 401)"
+          [ "$BAD" = "401" ] || exit 1
+
+      - name: api logs (bridge trace)
+        if: always()
+        run: docker compose -f deploy/docker-compose.yml logs api | grep -i "mqtt-ingest\|ingest" | tail -20
