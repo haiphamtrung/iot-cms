@@ -5,6 +5,11 @@ services:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: iotcms
+    # Publish ra localhost-only: api/emqx connect qua internal network; port
+    # này phục vụ migrate/psql từ runner (CI e2e, hoặc dev chạy tool ngoài
+    # compose). Không bind 0.0.0.0 để không lộ DB ra mạng ngoài.
+    ports:
+      - "127.0.0.1:5432:5432"
     volumes:
       - tsdb-data:/var/lib/postgresql/data
     healthcheck:
@@ -65,9 +70,14 @@ services:
       HTTP_ADDR: ":8080"
     ports:
       - "8080:8080"
+    # Không depends_on migrate: service migrate (golang-migrate) fail với
+    # migration 0004 — CREATE MATERIALIZED VIEW ... WITH DATA không chạy
+    # được trong transaction block mà golang-migrate bọc mỗi file. Migrations
+    # apply bằng `docker compose exec -T timescale psql` (e2e CI dùng Go
+    # helper statement-by-statement); api chỉ cần timescale healthy.
     depends_on:
-      migrate:
-        condition: service_completed_successfully
+      timescale:
+        condition: service_healthy
     restart: unless-stopped
 
   web:
