@@ -182,7 +182,22 @@ jobs:
             if curl -sf http://localhost:18083/status >/dev/null 2>&1; then echo emqx-up; break; fi
             sleep 5
           done
-          curl -sf http://localhost:18083/status || (docker compose -f deploy/docker-compose.yml logs emqx | tail -60; exit 1)
+          if ! curl -sf http://localhost:18083/status >/dev/null 2>&1; then
+            docker compose -f deploy/docker-compose.yml logs emqx | tail -60; exit 1
+          fi
+          # EMQX boot xong nhưng resource down (run 49258696056:
+          # connector/authn/authz econnrefused liên tục) — dump log api
+          # (chết hay chưa listen :8080?) + resources EMQX qua dashboard.
+          echo "==== api logs ===="
+          docker compose -f deploy/docker-compose.yml logs api | tail -40 || true
+          echo "==== api ps ===="
+          docker compose -f deploy/docker-compose.yml ps api || true
+          echo "==== emqx resources ===="
+          TOKEN_JSON=$(curl -s -X POST http://localhost:18083/api/v5/login \
+            -H 'content-type: application/json' \
+            -d '{"username":"admin","password":"public"}')
+          BEARER=$(python3 -c "import json,sys; print(json.loads(sys.argv[1]).get('value',''))" "$TOKEN_JSON" 2>/dev/null || true)
+          curl -s http://localhost:18083/api/v5/resources -H "authorization: Bearer $BEARER" | head -c 2000; echo
 
       - name: seed tenant + device + token
         working-directory: deploy
