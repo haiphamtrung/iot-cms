@@ -161,7 +161,11 @@ func migrateShared(ownerDSN string) error {
 // lẫn vào statement.
 func splitStatements(sqlText string) []string {
 	var out []string
+	// Normalize CRLF trước: file migration dùng CRLF nên nếu giữ \r thì
+	// HasPrefix("--") sau TrimSpace vẫn bị lệch khi so dòng comment.
+	sqlText = strings.ReplaceAll(sqlText, "\r\n", "\n")
 	for _, chunk := range strings.Split(sqlText, ";") {
+		// Strip mọi dòng comment `--` (đầu chunk và xen giữa).
 		var kept []string
 		for _, line := range strings.Split(chunk, "\n") {
 			if strings.HasPrefix(strings.TrimSpace(line), "--") {

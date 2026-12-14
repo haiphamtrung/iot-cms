@@ -38,14 +38,10 @@ SELECT add_continuous_aggregate_policy('measurements_1h',
 SELECT add_retention_policy('measurements_1h', INTERVAL '365 days');
 
 -- ---- Bật lại RLS cho bảng cơ sở + RLS cho view ----
--- View là đối tượng riêng, policy dưới đây áp cho chính view (không kế thừa
--- từ measurements); bật lại RLS cho measurements vì câu CREATE MATERIALIZED
--- VIEW phía trên chạy với RLS tạm tắt.
+-- View là đối tượng riêng: policy dưới đây áp cho chính view, không kế thừa
+-- từ measurements. measurements được bật lại RLS vì phía trên đã tạm tắt.
+-- Không có RLS cho view thì query đọc được bucket của mọi tenant.
 ALTER TABLE measurements ENABLE ROW LEVEL SECURITY;
-
-
--- RLS cho continuous aggregate: không có đoạn này thì query view đọc được
--- bucket của mọi tenant.
 CREATE POLICY tenant_isolation_measurements_1h ON measurements_1h
     USING (tenant_id = current_setting('app.tenant_id', true)::bigint)
     WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::bigint);
