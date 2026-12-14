@@ -1,5 +1,10 @@
 name: e2e-compose
 on:
+  # PAT của repo không có scope `actions:write` nên không dispatch được qua API;
+  # chạy tự động mỗi khi có push vào main cho tới khi có quyết định khác.
+  # Sau này siết lại: chuyển về workflow_dispatch khi cần chạy thủ công.
+  push:
+    branches: [main]
   workflow_dispatch:
 
 jobs:
