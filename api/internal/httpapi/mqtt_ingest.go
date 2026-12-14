@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
@@ -25,6 +26,13 @@ func (s *Server) handleMqttIngest(w http.ResponseWriter, r *http.Request) {
 	if s.ingestSecret != "" {
 		got := r.URL.Query().Get("key")
 		if subtle.ConstantTimeCompare([]byte(got), []byte(s.ingestSecret)) != 1 {
+			// DEBUG (e2e 401 bridge): fingerprint key nhận được vs secret api
+			// đang giữ — phân biệt "bridge gửi key khác" vs "api secret khác
+			// probe". sha 6 byte đầu, không lộ secret. Xoá khi debug xong.
+			gotSha := sha256.Sum256([]byte(got))
+			secretSha := sha256.Sum256([]byte(s.ingestSecret))
+			log.Printf("mqtt-ingest 401: got len=%d sha=%x secret len=%d sha=%x",
+				len(got), gotSha[:6], len(s.ingestSecret), secretSha[:6])
 			writeError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
