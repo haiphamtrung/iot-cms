@@ -3,6 +3,11 @@
 ## [Unreleased]
 
 ### Fixed
+- Migration 0004: Postgres không cho `CREATE POLICY`/`ENABLE ROW LEVEL SECURITY` trên
+  continuous aggregate (view — lỗi `"measurements_1h" is not a table`, CI fail lần
+  11). Bỏ policy riêng cho view; cách ly theo tenant của view đạt được nhờ policy
+  RLS của bảng cơ sở `measurements` (query view đi qua bảng đó). Thêm test
+  `TestCaggViewNoRLS` ghi lại hành vi này.
 - Test helper `splitStatements`: normalize CRLF rồi bỏ mọi dòng comment `--`
   trước khi exec từng statement — file migration dùng CRLF nên `\r` khiến
   kiểm tra comment fail, comment tiếng Việt lẫn vào chunk làm Postgres báo
