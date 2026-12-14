@@ -75,6 +75,10 @@ services:
     build:
       context: ../api
       dockerfile: ../deploy/Dockerfile
+    networks:
+      default:
+        aliases:
+          - iotcms-api
     environment:
       # runtime role iotcms_app (RLS FORCE có hiệu lực vì khác owner)
       DATABASE_URL: "postgres://iotcms_app:${APP_DB_PASSWORD}@timescale:5432/iotcms?sslmode=disable"

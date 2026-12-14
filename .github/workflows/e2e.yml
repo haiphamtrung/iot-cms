@@ -213,6 +213,10 @@ jobs:
             '82df77f2e0fbe3106be005faceaa05f08e5ef40c835979a3b49810c838d7530d'
           );
           SQL
+          # Dump lại xem authn callback sẽ thấy gì (debug run 49260922806:
+          # mosquitto_pub bị "not authorised" dù seed OK).
+          docker compose -f docker-compose.yml exec -T timescale psql -U iotcms -d iotcms -c \
+            "SELECT dt.id, dt.device_id, d.tenant_id AS device_tenant, dt.tenant_id AS token_tenant, dt.revoked_at IS NULL AS active, dt.token_hash FROM device_tokens dt JOIN devices d ON d.id = dt.device_id"
 
       - name: publish MQTT -> bridge -> ingest -> assert row
         run: |
@@ -221,11 +225,18 @@ jobs:
           DEV=$(docker compose -f deploy/docker-compose.yml exec -T timescale psql -U iotcms -d iotcms -tAc "SELECT id FROM devices WHERE name='e2e-dev'")
           echo "tenant=$TENANT device=$DEV"
           # SPEC §5 payload format (v0.2.4)
-          mosquitto_pub -h localhost -p 1883 \
+          # Fail -> dump api/emqx logs rồi exit 1 (step này không if: always(),
+          # nhưng dump bên trong sẽ chạy trước khi fail).
+          if ! mosquitto_pub -h localhost -p 1883 \
             -u "${TENANT}:${DEV}" -P 'e2e-token-123' \
             -t "tenants/${TENANT}/devices/${DEV}/telemetry" \
             -m '{"metrics":[{"metric_key":"temp","value":27.5},{"metric_key":"hum","value":60}]}' \
-            -q 1
+            -q 1; then
+            echo '--- mosquitto_pub FAILED, dumping api + emqx logs ---'
+            docker compose -f deploy/docker-compose.yml logs api | tail -30
+            docker compose -f deploy/docker-compose.yml logs emqx | grep -v econnrefused | tail -40
+            exit 1
+          fi
           # cho bridge + webhook chạy xong
           sleep 5
           ROWS=$(docker compose -f deploy/docker-compose.yml exec -T timescale psql -U iotcms -d iotcms -tAc \
@@ -255,4 +266,4 @@ jobs:
 
       - name: api logs (bridge trace)
         if: always()
-        run: docker compose -f deploy/docker-compose.yml logs api | grep -i "mqtt-ingest\|ingest" | tail -20
+        run: docker compose -f deploy/docker-compose.yml logs api | tail -40
