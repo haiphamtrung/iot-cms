@@ -24,11 +24,11 @@
   `0004_cagg` (0002 trước đây fail trên CI: TimescaleDB không cho
   `CREATE MATERIALIZED VIEW ... WITH DATA` trong transaction block của golang-migrate).
   SPEC §6 ghi nhận.
-- Migrations: `measurements` (hypertable, columnstore mặc định TimescaleDB 2.19)
-  không hỗ trợ `WITH CHECK` trong policy lẫn `FORCE ROW LEVEL SECURITY` — CI fail
-  lần 2 & 3 vì lý do này. Policy measurements giờ chỉ USING (đường ghi đi qua
-  MQTT ingest, topic đã ràng buộc tenant/device ở lớp ACL). Runtime dùng role
-  `iotcms_app` không phải owner nên RLS vẫn áp đầy đủ. SPEC §3 cập nhật.
+- Migrations: hypertable `measurements` tạo với `columnstore => false` trong
+  `0002_timescale` — TimescaleDB 2.19 mặc định bật columnstore và columnstore
+  không hỗ trợ RLS (ENABLE/policy WITH CHECK/FORCE đều bị reject; CI fail lần
+  2–4). Workload dòng-nhỏ không cần columnar; RLS measurements giữ nguyên
+  USING + WITH CHECK + FORCE đầy đủ. SPEC §3 + 0002 ghi chú.
 
 ### Added
 - Phase 1 API (`api/`):

@@ -10,7 +10,13 @@ CREATE TABLE measurements (
     received_at TIMESTAMPTZ     NOT NULL DEFAULT now()
 );
 
-SELECT create_hypertable('measurements', 'ts', chunk_time_interval => INTERVAL '7 days');
+-- columnstore => off: mặc định TimescaleDB 2.19 bật columnstore trên hypertable
+-- mới; columnstore không hỗ trợ RLS (ENABLE ROW LEVEL SECURITY, CREATE POLICY,
+-- FORCE) → 0003_rls fail. Columnar không cần thiết cho workload dòng-nhỏ
+-- (point query + agg theo bucket); dùng lại nếu sau này cần phân tích kiểu cột.
+SELECT create_hypertable('measurements', 'ts',
+    chunk_time_interval => INTERVAL '7 days',
+    columnstore => false);
 
 CREATE INDEX idx_measurements_lookup
     ON measurements (tenant_id, device_id, metric_key, ts DESC);

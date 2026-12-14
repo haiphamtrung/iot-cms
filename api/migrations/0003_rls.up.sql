@@ -66,11 +66,8 @@ CREATE POLICY tenant_isolation_alert_events ON alert_events
     USING (tenant_id = current_setting('app.tenant_id', true)::bigint)
     WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::bigint);
 
--- measurements: policy chỉ USING (SELECT/UPDATE/DELETE). Không thêm WITH CHECK
--- vì TimescaleDB 2.19 (columnstore mặc định) reject CREATE POLICY có WITH CHECK
--- trên hypertable ("operation not supported on hypertables that have columnstore
--- enabled"). INSERT từ app do MQTT ingest lo (topic đã ràng buộc tenant/device ở
--- lớp ACL), còn mọi đường đọc/ghi qua API đều nằm sau USING này.
+-- measurements (hypertable): hypertable tạo ở 0002 với columnstore => off
+-- nên policy USING + WITH CHECK và FORCE đều áp được đầy đủ.
 
 -- ---- 4. FORCE: áp cả với owner (bảo vệ chiều sâu nếu ai kết nối bằng iotcms) ----
 ALTER TABLE tenants       FORCE ROW LEVEL SECURITY;
@@ -79,8 +76,4 @@ ALTER TABLE devices       FORCE ROW LEVEL SECURITY;
 ALTER TABLE device_tokens FORCE ROW LEVEL SECURITY;
 ALTER TABLE alert_rules   FORCE ROW LEVEL SECURITY;
 ALTER TABLE alert_events  FORCE ROW LEVEL SECURITY;
--- measurements (hypertable) KHÔNG FORCE được: TimescaleDB 2.19 mặc định bật
--- columnstore trên hypertable, và FORCE ROW LEVEL SECURITY không hỗ trợ
--- columnstore ("operation not supported on hypertables that have columnstore
--- enabled"). Runtime dùng role iotcms_app (non-owner, không phải table owner)
--- nên RLS vẫn áp đầy đủ; FORCE chỉ cần cho owner, owner chỉ chạy migration.
+ALTER TABLE measurements  FORCE ROW LEVEL SECURITY;
