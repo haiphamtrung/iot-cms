@@ -650,6 +650,62 @@ func TestMqttIngestEndToEnd(t *testing.T) {
 		}
 	})
 
+	t.Run("object payload inserts rows", func(t *testing.T) {
+		// EMQX bridge 5.x gửi payload dạng string; test/curl tay gửi object
+		// JSON (SPEC §5). Handler phải chấp nhận cả hai (mqtt_ingest.go:
+		// json.Unmarshal string → raw bytes, còn lại marshal lại).
+		topic := fmt.Sprintf("tenants/%d/devices/%d/telemetry", s.TenantID, s.DeviceID)
+		body := fmt.Sprintf(`{"topic":%q,"payload":{"metric_key":"obj-temp","value":31.25}}`, topic)
+		req := httptest.NewRequest(http.MethodPost, "/internal/mqtt-ingest", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		srv.Routes().ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
+		}
+		var resp struct{ Ingested int }
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if resp.Ingested != 1 {
+			t.Fatalf("ingested = %d, want 1", resp.Ingested)
+		}
+		var v float64
+		err := db.InTx(rContext(), appDB, s.TenantID, func(tx *sql.Tx) error {
+			q := tx
+			return q.QueryRowContext(rContext(),
+				`SELECT value FROM measurements WHERE tenant_id = $1 AND device_id = $2 AND metric_key = $3`,
+				s.TenantID, s.DeviceID, "obj-temp").Scan(&v)
+		})
+		if err != nil {
+			t.Fatalf("row not in measurements: %v", err)
+		}
+		if v != 31.25 {
+			t.Fatalf("value = %v, want 31.25", v)
+		}
+	})
+
+	t.Run("payload without numeric metric acks zero", func(t *testing.T) {
+		// JSON hợp lệ nhưng không có metric số → 200 {"ingested":0} để EMQX
+		// không retry action (mqtt_ingest.go nhánh len(ms)==0).
+		topic := fmt.Sprintf("tenants/%d/devices/%d/telemetry", s.TenantID, s.DeviceID)
+		body := fmt.Sprintf(`{"topic":%q,"payload":"{\"label\":\"no-metrics\"}"}`, topic)
+		req := httptest.NewRequest(http.MethodPost, "/internal/mqtt-ingest", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		srv.Routes().ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", w.Code)
+		}
+		var resp struct{ Ingested int }
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if resp.Ingested != 0 {
+			t.Fatalf("ingested = %d, want 0", resp.Ingested)
+		}
+	})
+
 	t.Run("forged topic for unknown device is rejected", func(t *testing.T) {
 		topic := fmt.Sprintf("tenants/%d/devices/%d/telemetry", s.TenantID, s.DeviceID+999999)
 		body := fmt.Sprintf(`{"topic":%q,"payload":"{\"temp\":1}"}`, topic)

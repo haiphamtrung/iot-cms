@@ -106,6 +106,14 @@ func TestParsePayload(t *testing.T) {
 		}
 	})
 
+	t.Run("spec single metric missing value invalid", func(t *testing.T) {
+		// metric_key có nhưng thiếu value → format 1 không hợp lệ, KHÔNG rơi
+		// xuống flat map (parseSpecPayload trả nil,true); result nil.
+		if ms := ParsePayload([]byte(`{"metric_key":"temp"}`)); ms != nil {
+			t.Fatalf("want nil, got %+v", ms)
+		}
+	})
+
 	t.Run("bad json returns nil", func(t *testing.T) {
 		if ParsePayload([]byte(`not json`)) != nil {
 			t.Fatal("expected nil on bad json")

@@ -276,6 +276,15 @@ jobs:
             -H 'Content-Type: application/json' \
             -d "$PROBE_BODY" || true
           cat /tmp/probe.out
+          # Secret bắt buộc phải enforce trên api container thật: key sai
+          # -> 401 (bảo vệ webhook, SPEC §5). Probe key đúng ở trên đã
+          # chứng minh 200; probe dưới chứng minh không phải "cửa mở".
+          echo "==== wrong-key probe (want 401) ===="
+          WRONG_CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://localhost:8080/internal/mqtt-ingest?key=wrong-key-e2e" \
+            -H 'Content-Type: application/json' \
+            -d "$PROBE_BODY" || true)
+          echo "http_status=$WRONG_CODE"
+          [ "$WRONG_CODE" = "401" ] || { echo "E2E FAIL: wrong key must be 401, got $WRONG_CODE"; exit 1; }
           # SPEC §5 payload format (v0.2.4)
           # Fail -> dump api/emqx logs ngay trong step (trace authn/bridge),
           # rồi mới exit 1.

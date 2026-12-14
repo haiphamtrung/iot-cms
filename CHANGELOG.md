@@ -23,6 +23,14 @@
     Test `TestEnvExampleMatchesConfigFromEnv` + `TestEnvExampleNoDuplicateKeys`
     chốt contract: mọi env `config.FromEnv` đọc phải có trong `.env.example`
     (trừ exempt có default), không key mồ côi, không trùng key.
+- Bịt gap test webhook `/internal/mqtt-ingest` (endpoint + auth secret +
+  ghi Postgres đã có từ Phase 1, đối chiếu SPEC §5/§7 đủ): integration
+  `TestMqttIngestEndToEnd` thêm 2 subtest — payload dạng object JSON (EMQX
+  bridge gửi string; test/curl gửi object) và payload không có metric số →
+  200 `{"ingested":0}`; unit `TestParsePayload` thêm case `metric_key` thiếu
+  `value` (không hợp lệ format 1, không rơi xuống flat map); e2e.yml thêm
+  probe wrong-key assert 401 (chứng minh secret enforce trên api container
+  thật, không chỉ probe key đúng 200).
 
 ### Fixed
 - **EMQX bridge không gửi query string** (root cause 401, debug run
