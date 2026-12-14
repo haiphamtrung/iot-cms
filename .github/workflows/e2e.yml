@@ -166,8 +166,10 @@ jobs:
             "INGEST_SHARED_SECRET=${INGEST_SHARED_SECRET}" > .env
           echo '--- .env content ---'
           cat .env
-          docker compose config | grep -A2 "JWT_SECRET\|image:\|INGEST" | head -20
-          docker compose up -d --wait --wait-timeout 240 api emqx || {
+          # Bài học run 49252836621: compose config interpolate đúng nhưng
+          # container vẫn thiếu JWT_SECRET. Dump env thực tế container ngay
+          # sau up để xác định interpolate hay container-level bug.
+          docker compose up -d --wait-timeout 240 api emqx || {
             echo '--- compose up failed, dump api logs ---'
             docker compose logs api | tail -40
             docker compose logs emqx | tail -40
