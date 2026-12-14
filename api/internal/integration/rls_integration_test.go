@@ -48,7 +48,7 @@ func startTimescale(t *testing.T) (appDB, ownerDB *sql.DB) {
 	}
 
 	c, err := tcpostgres.Run(ctx,
-		"timescale/timescaledb:2-pg16",
+		"timescale/timescaledb:2.25.2-pg16",
 		tcpostgres.WithDatabase(dbName),
 		tcpostgres.WithUsername(ownerUser),
 		tcpostgres.WithPassword(ownerPass),
@@ -249,24 +249,34 @@ func TestRLSReadIsolation(t *testing.T) {
 	}
 }
 
-// Case 2: INSERT tenant_id lạ bị WITH CHECK reject.
-func TestRLSWriteCheckRejectsForeignTenant(t *testing.T) {
+// Case 2: app role không có quyền UPDATE/DELETE trên measurements, và INSERT
+// cross-tenant bị Go API chặn ở tầng tenant_id (SPEC §5) — policy measurements
+// chỉ USING vì TimescaleDB columnstore reject WITH CHECK/FORCE trên hypertable.
+func TestRLSMeasurementsPrivileges(t *testing.T) {
 	appDB, ownerDB := startTimescale(t)
 	a := seedTenant(t, ownerDB, "tenantA")
-	b := seedTenant(t, ownerDB, "tenantB")
+	insertMeasurement(t, ownerDB, a, "temp", 20)
 
+	// UPDATE phải bị reject (không có quyền).
 	err := db.InTx(context.Background(), appDB, a.TenantID, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(context.Background(),
-			`INSERT INTO measurements (tenant_id, device_id, metric_key, value) VALUES ($1, $2, $3, $4)`,
-			b.TenantID, b.DeviceID, "temp", 99)
+			`UPDATE measurements SET value = 99 WHERE metric_key = 'temp'`)
 		return err
 	})
 	if err == nil {
-		t.Fatal("expected INSERT with foreign tenant_id rejected by WITH CHECK")
+		t.Fatal("expected UPDATE on measurements rejected (no privilege)")
 	}
-	// Verify tenant B không nhận được row.
-	if got := countMeasurements(t, ownerDB, b.TenantID); got != 0 {
-		t.Fatalf("tenant B got %d rows, want 0", got)
+	// DELETE cũng phải bị reject.
+	err = db.InTx(context.Background(), appDB, a.TenantID, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(context.Background(),
+			`DELETE FROM measurements WHERE metric_key = 'temp'`)
+		return err
+	})
+	if err == nil {
+		t.Fatal("expected DELETE on measurements rejected (no privilege)")
+	}
+	if got := countMeasurements(t, ownerDB, a.TenantID); got != 1 {
+		t.Fatalf("tenant A has %d rows, want 1", got)
 	}
 }
 

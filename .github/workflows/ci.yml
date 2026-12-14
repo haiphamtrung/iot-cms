@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       timescale:
-        image: timescale/timescaledb:latest-pg16
+        image: timescale/timescaledb:2.25.2-pg16
         env:
           POSTGRES_USER: iotcms
           POSTGRES_PASSWORD: iotcms
@@ -23,6 +23,9 @@ jobs:
           --health-retries 10
     env:
       DATABASE_URL: postgres://iotcms:iotcms@localhost:5432/iotcms?sslmode=disable
+      # TEST_DATABASE_URL để integration test tự chạy migrations trên service
+      # container qua env này (không cần step golang-migrate riêng — tránh
+      # chạy migrations 2 lần trên cùng DB).
       TEST_DATABASE_URL: postgres://iotcms:iotcms@localhost:5432/iotcms?sslmode=disable
     steps:
       - uses: actions/checkout@v4
@@ -30,10 +33,9 @@ jobs:
         with:
           go-version-file: api/go.mod
           cache-dependency-path: api/go.sum
-      - name: golang-migrate
-        run: |
-          curl -sL https://github.com/golang-migrate/migrate/releases/download/v4.17.0/migrate.linux-amd64.tar.gz | tar xz
-          ./migrate -path api/migrations -database "$DATABASE_URL" up
+      - name: vet
+        working-directory: api
+        run: go vet ./... && go vet -tags integration ./...
       - name: test (unit)
         working-directory: api
         run: go test ./...

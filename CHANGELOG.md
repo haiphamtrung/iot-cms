@@ -3,6 +3,15 @@
 ## [Unreleased]
 
 ### Changed
+- Migrations (0002/0003) + SPEC §3/§6/§10.1: RLS `measurements` gắn ngay ở 0002
+  (chỉ `USING`, không `WITH CHECK`/`FORCE`) — TimescaleDB bản mới bật columnstore
+  mặc định và reject `WITH CHECK`/`FORCE` trên hypertable, RLS và columnstore loại
+  trừ nhau hai chiều nên **bỏ compression ở v1**. Compensating control:
+  `REVOKE UPDATE, DELETE` trên `measurements` cho `iotcms_app`; INSERT cross-tenant
+  do Go API chặn ở tầng tenant_id (SPEC §5). Test đổi từ
+  `TestRLSWriteCheckRejectsForeignTenant` sang `TestRLSMeasurementsPrivileges`.
+- Image TimescaleDB pin `timescale/timescaledb:2.25.2-pg16` (compose + CI +
+  testcontainers) thay `latest-pg16`/`2-pg16`.
 - RLS (0003_rls): policy thêm `WITH CHECK` alongside `USING` (chặn INSERT leak cross-tenant);
   thêm policy riêng cho `measurements_1h` (matview không kế thừa RLS);
   tạo role runtime `iotcms_app` tách owner `iotcms` (FORCE RLS giờ có hiệu lực thật);

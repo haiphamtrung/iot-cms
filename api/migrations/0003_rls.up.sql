@@ -31,6 +31,13 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public
     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO iotcms_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
     GRANT USAGE, SELECT ON SEQUENCES TO iotcms_app;
+-- measurements: policy USING-only (không WITH CHECK/FORCE, xem 0002).
+-- Thu UPDATE/DELETE của app role trên measurements: INSERT cross-tenant không
+-- bị DB chặn bằng WITH CHECK, nên Go API PHẢI lấy tenant_id từ device registry
+-- (verify token theo {tenant_id}:{device_id}) rồi mới INSERT (SPEC §5) — không
+-- bao giờ tin tenant_id do payload MQTT gửi lên; app cũng không bao giờ cần
+-- UPDATE/DELETE measurements.
+REVOKE UPDATE, DELETE ON measurements FROM iotcms_app;
 
 -- ---- 2. Enable RLS ----
 ALTER TABLE tenants       ENABLE ROW LEVEL SECURITY;
@@ -39,7 +46,6 @@ ALTER TABLE devices       ENABLE ROW LEVEL SECURITY;
 ALTER TABLE device_tokens ENABLE ROW LEVEL SECURITY;
 ALTER TABLE alert_rules   ENABLE ROW LEVEL SECURITY;
 ALTER TABLE alert_events  ENABLE ROW LEVEL SECURITY;
-ALTER TABLE measurements  ENABLE ROW LEVEL SECURITY;
 
 -- ---- 3. Policies: USING + WITH CHECK trên mọi bảng có tenant_id ----
 CREATE POLICY tenant_isolation_tenants ON tenants
@@ -66,8 +72,13 @@ CREATE POLICY tenant_isolation_alert_events ON alert_events
     USING (tenant_id = current_setting('app.tenant_id', true)::bigint)
     WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::bigint);
 
--- measurements (hypertable): hypertable tạo ở 0002 với columnstore => off
--- nên policy USING + WITH CHECK và FORCE đều áp được đầy đủ.
+-- measurements (hypertable): RLS + policy (USING-only) đã gắn ở 0002 ngay sau
+-- create_hypertable vì TimescaleDB từ chối create_hypertable trên bảng đã enable
+-- RLS. Không bật WITH CHECK lẫn FORCE cho measurements: TimescaleDB bản
+-- columnstore (compression mặc định BẬT ở image TSL) reject 2 lệnh này trên
+-- hypertable columnstore với "operation not supported on hypertables that have
+-- columnstore enabled". INSERT cross-tenant vào measurements do Go API chặn ở
+-- tầng tenant_id (SPEC §5) + REVOKE UPDATE/DELETE ở trên.
 
 -- ---- 4. FORCE: áp cả với owner (bảo vệ chiều sâu nếu ai kết nối bằng iotcms) ----
 ALTER TABLE tenants       FORCE ROW LEVEL SECURITY;
@@ -76,4 +87,4 @@ ALTER TABLE devices       FORCE ROW LEVEL SECURITY;
 ALTER TABLE device_tokens FORCE ROW LEVEL SECURITY;
 ALTER TABLE alert_rules   FORCE ROW LEVEL SECURITY;
 ALTER TABLE alert_events  FORCE ROW LEVEL SECURITY;
-ALTER TABLE measurements  FORCE ROW LEVEL SECURITY;
+

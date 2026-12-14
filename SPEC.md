@@ -24,14 +24,25 @@ Trạng thái: SPEC là nguồn sự thật về hành vi. Code phải khớp SP
 - Single Postgres instance, extension TimescaleDB. `measurements` là hypertable (chunk 7 ngày);
   các bảng quan hệ khác là bảng thường.
 - Go API một tiến trình: HTTP server (Gin/chi) + MQTT client + (Phase 2) alert engine.
-- RLS: mọi request có tenant context set `SET LOCAL app.tenant_id` trong transaction. Policy
-  có cả `USING` và `WITH CHECK` (`tenant_id = current_setting('app.tenant_id', true)::bigint`)
-  — thiếu `WITH CHECK` thì INSERT không bị chặn. Fail-closed: chưa set → NULL → không row nào
-  đọc/ghi được.
+- RLS: mọi request có tenant context set `SET LOCAL app.tenant_id` trong transaction.
+  Policy `tenant_id = current_setting('app.tenant_id', true)::bigint`; các bảng thường
+  có cả `USING` và `WITH CHECK` — thiếu `WITH CHECK` thì INSERT không bị chặn.
+  Fail-closed: chưa set → NULL → không row nào đọc/ghi được.
+  **Ngoại lệ `measurements` (hypertable)**: policy chỉ `USING`, không `WITH CHECK`,
+  không `FORCE` — image TimescaleDB bản mới bật columnstore mặc định và TimescaleDB
+  reject `WITH CHECK`/`FORCE` trên hypertable columnstore ("operation not supported
+  on hypertables that have columnstore enabled"); ngược lại bật RLS rồi thì không
+  nén được (`SET compress` → "columnstore cannot be used on table with row
+  security"). Hệ quả: (1) INSERT cross-tenant không bị DB chặn bằng `WITH CHECK` →
+  Go API bắt buộc lấy `tenant_id` từ device registry (verify token
+  `{tenant_id}:{device_id}`) rồi mới INSERT (SPEC §5), không tin payload MQTT;
+  (2) app role bị `REVOKE UPDATE, DELETE` trên `measurements` (chỉ SELECT/INSERT);
+  (3) không bật compression ở v1 — với ~5.000 measurements/giờ RLS-full quan trọng
+  hơn nén tự động.
 - Hai role Postgres: `iotcms` = owner, chỉ chạy migrations; `iotcms_app` = role runtime của
-  Go API (`DATABASE_URL` lúc chạy). `FORCE ROW LEVEL SECURITY` bật trên mọi bảng
-  (`measurements` được tạo sau khi tắt columnstore vì hypertable columnstore
-  không hỗ trợ RLS) nên role runtime phải khác owner. Continuous aggregate `measurements_1h` có policy riêng (matview
+  Go API (`DATABASE_URL` lúc chạy). `FORCE ROW LEVEL SECURITY` bật trên các bảng
+  thường (không áp cho `measurements` — xem ngoại lệ trên) nên role runtime phải
+  khác owner. Continuous aggregate `measurements_1h` có policy riêng (matview
   không kế thừa RLS từ bảng cơ sở).
 - API style: REST + OpenAPI-first (`api/openapi/openapi.yaml` là contract; client 3 frontend sinh từ đó).
 
@@ -132,18 +143,26 @@ ack: `tenants/{tenant_id}/devices/{device_id}/cmd/ack` (device → API).
 - `0002_timescale`: extension timescaledb, hypertable `measurements`
   - cột: `tenant_id, device_id, ts, metric_key, value, received_at`
   - chunk interval 7 ngày; index `(tenant_id, device_id, metric_key, ts DESC)`
-  - compression sau 7 ngày, segmentby `tenant_id, device_id`, orderby `ts DESC`
   - retention 90 ngày (raw)
-  - continuous aggregate `measurements_1h` (avg/min/max/count), refresh policy, retention 365 ngày
-- `0003_rls`: tạo role `iotcms_app`, grant quyền DML cho role này, enable RLS + policy
-  `tenant_id` (USING + WITH CHECK) cho mọi bảng có tenant_id, bật FORCE ROW LEVEL
-  SECURITY trên mọi bảng. Lưu ý: `measurements` được tạo ở 0002 sau khi tắt
-  columnstore (`timescaledb.enable_columnstore = off`) vì hypertable bật
-  columnstore không hỗ trợ RLS (ENABLE/policy/FORCE đều bị TimescaleDB reject);
-  workload dòng-nhỏ không cần columnar.
+  - RLS + policy `tenant_isolation_measurements` (chỉ `USING`) gắn NGAY sau
+    `create_hypertable` (TimescaleDB từ chối create_hypertable trên bảng đã
+    ENABLE RLS nên không thể đợi 0003)
+  - KHÔNG bật compression/columnstore ở v1 — RLS và columnstore loại trừ nhau
+    hai chiều trên TimescaleDB bản mới (chi tiết ở §3)
+  - continuous aggregate `measurements_1h` (avg/min/max/count), refresh policy,
+    retention 365 ngày — tạo ở `0004_cagg` (không cho `CREATE MATERIALIZED VIEW
+    ... WITH DATA` trong transaction block)
+- `0003_rls`: tạo role `iotcms_app`, grant quyền DML cho role này,
+  `REVOKE UPDATE, DELETE` trên `measurements` (chỉ SELECT/INSERT; INSERT
+  cross-tenant do Go API chặn ở tầng tenant_id — §3, §5), enable RLS + policy
+  `tenant_id` (USING + WITH CHECK) cho các bảng thường có tenant_id, bật FORCE
+  ROW LEVEL SECURITY trên các bảng thường (gồm cả view `measurements_1h` ở
+  0004). `measurements` không FORCE, không WITH CHECK (xem §3).
 - `0004_cagg`: continuous aggregate `measurements_1h` + policies + RLS riêng cho view.
   Tách khỏi 0002 vì golang-migrate chạy mỗi file trong 1 transaction mà TimescaleDB
   không cho `CREATE MATERIALIZED VIEW ... WITH DATA` trong transaction block.
+- Image TimescaleDB cố định: `timescale/timescaledb:2.25.2-pg16` (pinned, không
+  `latest`) — hành vi mặc định columnstore của image đổi theo version, phải chốt tag.
 - Mỗi migration có cặp up/down.
 
 ## 7. Alerting (Phase 2, schema có sẵn từ Phase 1)
@@ -186,9 +205,11 @@ Quy ước commit/tag: `git -c user.email=... -c user.name=...`, tag semver `vX.
 | E2E smoke | Compose đầy đủ (EMQX wiring thật): connect token đúng/sai, publish đúng/sai topic | script trong `make verify` | local/staging, không bắt buộc CI |
 
 - Test RLS **phải** dùng Postgres thật + role `iotcms_app`; không mock DB vì RLS là hành vi
-  của Postgres. Case bắt buộc: cô lập đọc/ghi theo tenant, INSERT `tenant_id` lạ bị
-  `WITH CHECK` reject, **quên set `app.tenant_id` ⇒ fail-closed**, `measurements_1h`
-  chỉ thấy bucket tenant mình.
+  của Postgres. Case bắt buộc: cô lập đọc theo tenant (`measurements` và các bảng
+  thường), app role không có quyền UPDATE/DELETE trên `measurements` (compensating
+  control cho thiếu `WITH CHECK` — §3), **quên set `app.tenant_id` ⇒ fail-closed**,
+  `measurements_1h` chỉ thấy bucket tenant mình, callback `/internal/mqtt-auth` +
+  `/internal/mqtt-acl`.
 - Test callback dùng `httptest`: gửi đúng body EMQX 5 theo SPEC §5, assert 200 +
   `{"result": "allow"|"deny"}`; DB phía sau vẫn là Postgres testcontainers (không mock).
 - Build tag `integration` cho test cần container, để `make test` (unit thuần) chạy nhanh

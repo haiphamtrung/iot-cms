@@ -1,4 +1,11 @@
--- 0002_timescale: telemetry hypertable + policies
+-- 0002_timescale: hypertable telemetry.
+--
+-- LƯU Ý 1 (thứ tự): RLS + policy cho measurements gắn NGAY ở đây (không đợi
+-- 0003) vì TimescaleDB từ chối create_hypertable trên bảng đã ENABLE RLS.
+-- LƯU Ý 2 (phạm vi policy): policy measurements chỉ USING, không WITH CHECK,
+-- không FORCE — image TimescaleDB bản mới bật columnstore mặc định và reject
+-- 2 lệnh này trên hypertable (xem chi tiết + hệ quả ở 0003_rls.up.sql).
+
 CREATE EXTENSION IF NOT EXISTS timescaledb;
 
 CREATE TABLE measurements (
@@ -10,35 +17,27 @@ CREATE TABLE measurements (
     received_at TIMESTAMPTZ     NOT NULL DEFAULT now()
 );
 
--- TimescaleDB 2.19 mặc định bật columnstore trên hypertable mới, và columnstore
--- không hỗ trợ RLS (ENABLE/policy/FORCE bị reject — CI fail 0003). GUC
--- timescaledb.enable_columnstore chỉ tồn tại ở bản build có columnstore nên
--- phải SET riêng trong DO block (không thì migration fail trên bản OSS không
--- có GUC).
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM pg_settings WHERE name = 'timescaledb.enable_columnstore') THEN
-        SET LOCAL timescaledb.enable_columnstore = off;
-    END IF;
-END
-$$;
-
 SELECT create_hypertable('measurements', 'ts', chunk_time_interval => INTERVAL '7 days');
 
 CREATE INDEX idx_measurements_lookup
     ON measurements (tenant_id, device_id, metric_key, ts DESC);
 
--- Nén sau 7 ngày (chunk đã đóng); segment theo tenant/device cho skip block
-ALTER TABLE measurements SET (
-    timescaledb.compress,
-    timescaledb.compress_segmentby = 'tenant_id, device_id',
-    timescaledb.compress_orderby   = 'ts DESC'
-);
-SELECT add_compression_policy('measurements', INTERVAL '7 days');
+-- ---- RLS measurements (bắt buộc ở đây, ngay sau khi hypertable tạo) ----
+ALTER TABLE measurements ENABLE ROW LEVEL SECURITY;
+CREATE POLICY tenant_isolation_measurements ON measurements
+    USING (tenant_id = current_setting('app.tenant_id', true)::bigint);
 
 -- Retention raw 90 ngày
 SELECT add_retention_policy('measurements', INTERVAL '90 days');
 
--- Continuous aggregate measurements_1h tạo ở migration 0004: TimescaleDB không cho
--- CREATE MATERIALIZED VIEW ... WITH DATA trong transaction block, mà golang-migrate
--- chạy mỗi file trong 1 transaction. xem 0004_cagg.up.sql.
+-- Nén sau 7 ngày (SET timescaledb.compress): KHÔNG thực hiện ở v1.
+-- TimescaleDB bản mới coi compression == columnstore, và RLS + columnstore
+-- loại trừ nhau hai chiều: bật compression rồi thì ENABLE/policy/FORCE RLS bị
+-- reject "operation not supported on hypertables that have columnstore
+-- enabled"; bật RLS rồi thì SET compress bị reject "columnstore cannot be used
+-- on table with row security". Với ~5.000 measurements/giờ, giữ RLS đầy đủ
+-- quan trọng hơn nén tự động (SPEC §3). Nếu cần nén: bỏ RLS ở tầng DB + kiểm
+-- tenant trong app, hoặc migration riêng sau.
+
+-- Continuous aggregate measurements_1h: tạo ở 0004 (không cho
+-- CREATE MATERIALIZED VIEW ... WITH DATA trong transaction block).
