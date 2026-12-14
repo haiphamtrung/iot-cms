@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Added
+- Wiring telemetry ingest end-to-end (SPEC §5): `POST /internal/mqtt-ingest`
+  — EMQX webhook nhận `{topic, payload}`, parse topic `tenants/{t}/devices/{d}/telemetry`
+  (`mqtt.TopicParse`), verify device tồn tại + thuộc tenant qua ownerDB (chống
+  topic forge cho device đã xoá), ghi qua `mqtt.Ingest` (transaction tenant ctx).
+  Secret shared qua query `?key=` + `INGEST_SHARED_SECRET` (constant-time compare;
+  rỗng = tắt) — EMQX 5 HTTP action không gửi được custom header.
+- `deploy/emqx/emqx.conf`: rule engine data bridge match
+  `tenants/+/devices/+/telemetry` → HTTP POST về API. Compose + `.env.example`
+  thêm `INGEST_SHARED_SECRET`.
+- Tests: unit `TestHandleMqttIngestSecret` (secret bắt buộc/sai/tắt) +
+  integration `TestMqttIngestEndToEnd` (webhook → assert row trong measurements
+  qua tenant ctx; forged device id → 404; cross-tenant device id → 404).
+
 CI tích hợp xanh lần đầu: `make test-integration` pass trên service container
 TimescaleDB 2.25.2-pg16 (RLS isolation, fail-closed, privileges, CAggregate
 isolation, MQTT auth/ACL callbacks).

@@ -30,7 +30,7 @@ func main() {
 			log.Fatal(err)
 		}
 	}
-	srv := httpapi.NewServer(appDB, ownerDB, cfg.JWTSecret, cfg.JWTTTL)
+	srv := httpapi.NewServer(appDB, ownerDB, cfg.JWTSecret, cfg.JWTTTL, cfg.IngestSecret)
 
 	log.Printf("iot-cms api listening on %s", cfg.HTTPAddr)
 	if err := http.ListenAndServe(cfg.HTTPAddr, srv.Routes()); err != nil {

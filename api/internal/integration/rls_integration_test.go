@@ -12,6 +12,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -493,7 +494,10 @@ func TestCaggViewNoRLS(t *testing.T) {
 // ---- Callback auth/ACL với DB thật ----
 
 func newTestServer(t *testing.T, appDB, ownerDB *sql.DB) *httpapi.Server {
-	return httpapi.NewServer(appDB, ownerDB, []byte("integration-test-secret!!"), time.Hour)
+	// ingestSecret rỗng trong test HTTP: integration test gọi handler trực tiếp
+	// (mô phỏng EMQX webhook) nên không cần giả lập query key. Secret được test
+	// riêng ở unit test handleMqttIngest.
+	return httpapi.NewServer(appDB, ownerDB, []byte("integration-test-secret!!"), time.Hour, "")
 }
 
 func doACL(t *testing.T, srv *httpapi.Server, username, action, topic string) string {
@@ -580,3 +584,74 @@ func TestMqttAuthCallback(t *testing.T) {
 		t.Fatalf("revoked token: got %q want deny", got)
 	}
 }
+
+// TestMqttIngestEndToEnd mô phỏng webhook EMQX data bridge (SPEC §5):
+// device publish telemetry → EMQX rule → POST /internal/mqtt-ingest →
+// row phải xuất hiện trong measurements (đọc được qua API của tenant,
+// KHÔNG đọc được từ tenant khác).
+func TestMqttIngestEndToEnd(t *testing.T) {
+	appDB, ownerDB := startTimescale(t)
+	base := "ingest-" + strings.ToLower(uuid.NewString()[:8])
+	s := seedTenant(t, ownerDB, base)
+	srv := newTestServer(t, appDB, ownerDB)
+
+	t.Run("valid payload inserts row", func(t *testing.T) {
+		topic := fmt.Sprintf("tenants/%d/devices/%d/telemetry", s.TenantID, s.DeviceID)
+		key := base + "-temp"
+		body := fmt.Sprintf(`{"topic":%q,"payload":%q}`, topic, fmt.Sprintf(`{"%s":27.5}`, key))
+		req := httptest.NewRequest(http.MethodPost, "/internal/mqtt-ingest", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		srv.Routes().ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
+		}
+		var resp struct{ Ingested int }
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if resp.Ingested != 1 {
+			t.Fatalf("ingested = %d, want 1", resp.Ingested)
+		}
+		// Row phải có trong measurements — query qua tenant ctx bằng app role
+		// (đúng đường read của tenant, SPEC §3).
+		var v float64
+		err := db.InTx(rContext(), appDB, s.TenantID, func(tx *sql.Tx) error {
+			q := tx
+			return q.QueryRowContext(rContext(),
+				`SELECT value FROM measurements WHERE tenant_id = $1 AND device_id = $2 AND metric_key = $3`,
+				s.TenantID, s.DeviceID, key).Scan(&v)
+		})
+		if err != nil {
+			t.Fatalf("row not in measurements: %v", err)
+		}
+		if v != 27.5 {
+			t.Fatalf("value = %v, want 27.5", v)
+		}
+	})
+
+	t.Run("forged topic for unknown device is rejected", func(t *testing.T) {
+		topic := fmt.Sprintf("tenants/%d/devices/%d/telemetry", s.TenantID, s.DeviceID+999999)
+		body := fmt.Sprintf(`{"topic":%q,"payload":"{\"temp\":1}"}`, topic)
+		req := httptest.NewRequest(http.MethodPost, "/internal/mqtt-ingest", strings.NewReader(body))
+		w := httptest.NewRecorder()
+		srv.Routes().ServeHTTP(w, req)
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, want 404", w.Code)
+		}
+	})
+
+	t.Run("cross-tenant device id is rejected", func(t *testing.T) {
+		other := seedTenant(t, ownerDB, base+"-other")
+		topic := fmt.Sprintf("tenants/%d/devices/%d/telemetry", other.TenantID, s.DeviceID)
+		body := fmt.Sprintf(`{"topic":%q,"payload":"{\"temp\":1}"}`, topic)
+		req := httptest.NewRequest(http.MethodPost, "/internal/mqtt-ingest", strings.NewReader(body))
+		w := httptest.NewRecorder()
+		srv.Routes().ServeHTTP(w, req)
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, want 404", w.Code)
+		}
+	})
+}
+
+func rContext() context.Context { return context.Background() }

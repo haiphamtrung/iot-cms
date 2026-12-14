@@ -13,6 +13,7 @@ type Config struct {
 	HTTPAddr           string        // :8080
 	JWTSecret          []byte        // HS256
 	JWTTTL             time.Duration // mặc định 24h
+	IngestSecret       string        // shared secret webhook /internal/mqtt-ingest; rỗng = tắt
 }
 
 func FromEnv() (Config, error) {
@@ -22,6 +23,7 @@ func FromEnv() (Config, error) {
 		HTTPAddr:           envOr("HTTP_ADDR", ":8080"),
 		JWTSecret:          []byte(os.Getenv("JWT_SECRET")),
 		JWTTTL:             24 * time.Hour,
+		IngestSecret:       os.Getenv("INGEST_SHARED_SECRET"),
 	}
 	if cfg.DatabaseURL == "" {
 		return cfg, fmt.Errorf("DATABASE_URL required")

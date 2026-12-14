@@ -14,14 +14,15 @@ import (
 )
 
 type Server struct {
-	appDB     *sql.DB // role iotcms_app (RLS)
-	ownerDB   *sql.DB // role owner — chỉ dùng cho login query + internal MQTT auth/ACL (không tenant ctx)
-	jwtSecret []byte
-	jwtTTL    time.Duration
+	appDB        *sql.DB // role iotcms_app (RLS)
+	ownerDB      *sql.DB // role owner — chỉ dùng cho login query + internal MQTT auth/ACL/ingest (không tenant ctx)
+	jwtSecret    []byte
+	jwtTTL       time.Duration
+	ingestSecret string // shared secret webhook /internal/mqtt-ingest (rỗng = tắt)
 }
 
-func NewServer(appDB, ownerDB *sql.DB, jwtSecret []byte, jwtTTL time.Duration) *Server {
-	return &Server{appDB: appDB, ownerDB: ownerDB, jwtSecret: jwtSecret, jwtTTL: jwtTTL}
+func NewServer(appDB, ownerDB *sql.DB, jwtSecret []byte, jwtTTL time.Duration, ingestSecret string) *Server {
+	return &Server{appDB: appDB, ownerDB: ownerDB, jwtSecret: jwtSecret, jwtTTL: jwtTTL, ingestSecret: ingestSecret}
 }
 
 func (s *Server) Routes() http.Handler {
@@ -45,6 +46,7 @@ func (s *Server) Routes() http.Handler {
 	// Internal: EMQX callbacks (SPEC §5) — không JWT, chỉ nằm trong compose network
 	mux.HandleFunc("POST /internal/mqtt-auth", s.handleMqttAuth)
 	mux.HandleFunc("POST /internal/mqtt-acl", s.handleMqttACL)
+	mux.HandleFunc("POST /internal/mqtt-ingest", s.handleMqttIngest)
 	return mux
 }
 
