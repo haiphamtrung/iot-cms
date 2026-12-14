@@ -64,6 +64,9 @@ func (e *Engine) Evaluate(ctx context.Context, tenantID, deviceID int64, ms []mq
 
 func (e *Engine) evaluateOne(ctx context.Context, q *sql.Tx, tenantID, deviceID int64, m mqtt.Measurement) (int, error) {
 	// device_id NULL = rule áp mọi device; device_id cụ thể = chỉ device đó.
+	// QUAN TRỌNG (lib/pq): tx chỉ có 1 connection — không được chạy statement
+	// khác khi rows iterator còn mở (pq: unexpected Parse response). Drain
+	// rules vào slice, close rows, rồi mới dedupe/insert ở vòng 2.
 	rows, err := q.QueryContext(ctx,
 		`SELECT id, device_id, metric_key, op, threshold, severity, min_interval_seconds
 		   FROM alert_rules
@@ -73,13 +76,23 @@ func (e *Engine) evaluateOne(ctx context.Context, q *sql.Tx, tenantID, deviceID 
 	if err != nil {
 		return 0, err
 	}
-	defer rows.Close()
-	fired := 0
+	var rules []rule
 	for rows.Next() {
 		var r rule
 		if err := rows.Scan(&r.id, &r.deviceID, &r.metricKey, &r.op, &r.threshold, &r.severity, &r.minInterval); err != nil {
+			rows.Close()
 			return 0, err
 		}
+		rules = append(rules, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+
+	fired := 0
+	for _, r := range rules {
 		if !violates(r.op, m.Value, r.threshold) {
 			continue
 		}
@@ -91,7 +104,7 @@ func (e *Engine) evaluateOne(ctx context.Context, q *sql.Tx, tenantID, deviceID 
 				  WHERE rule_id = $1 AND device_id = $2 AND metric_key = $3
 				    AND resolved_at IS NULL AND fired_at > $4`,
 				r.id, deviceID, m.MetricKey, time.Now().Add(-time.Duration(r.minInterval)*time.Second)).Scan(&recent); err != nil {
-				return 0, err
+				return fired, err
 			}
 			if recent > 0 {
 				continue
@@ -101,13 +114,13 @@ func (e *Engine) evaluateOne(ctx context.Context, q *sql.Tx, tenantID, deviceID 
 			`INSERT INTO alert_events (tenant_id, rule_id, device_id, metric_key, value, threshold, severity)
 			 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 			tenantID, r.id, deviceID, m.MetricKey, m.Value, r.threshold, r.severity); err != nil {
-			return 0, fmt.Errorf("alert: insert event: %w", err)
+			return fired, fmt.Errorf("alert: insert event: %w", err)
 		}
 		fired++
 		log.Printf("alert fired: tenant=%d device=%d rule=%d metric=%s value=%v op=%s threshold=%v severity=%s",
 			tenantID, deviceID, r.id, m.MetricKey, m.Value, r.op, r.threshold, r.severity)
 	}
-	return fired, rows.Err()
+	return fired, nil
 }
 
 // violates: op + threshold so sánh value. op lạ (DB CHECK chặn rồi) = không fire.
