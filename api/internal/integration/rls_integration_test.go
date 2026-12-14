@@ -329,6 +329,18 @@ func seedTenant(t *testing.T, ownerDB *sql.DB, base string) seed {
 	return s
 }
 
+func seedAlertRule(t *testing.T, ownerDB *sql.DB, s seed, metricKey, op string, threshold float64, severity string, minInterval int) int64 {
+	t.Helper()
+	var id int64
+	if err := ownerDB.QueryRowContext(context.Background(),
+		`INSERT INTO alert_rules (tenant_id, device_id, metric_key, op, threshold, severity, min_interval_seconds)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+		s.TenantID, s.DeviceID, metricKey, op, threshold, severity, minInterval).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 func insertMeasurement(t *testing.T, ownerDB *sql.DB, s seed, key string, v float64) {
 	t.Helper()
 	if _, err := ownerDB.ExecContext(context.Background(),
@@ -655,3 +667,78 @@ func TestMqttIngestEndToEnd(t *testing.T) {
 }
 
 func rContext() context.Context { return context.Background() }
+
+// TestMqttIngestAlertEngine (SPEC §7): ingest telemetry vượt ngưỡng →
+// alert_events phải có row đúng rule. Alert engine chạy sau Ingest trong
+// handleMqttIngest (cùng server wiring thật).
+func TestMqttIngestAlertEngine(t *testing.T) {
+	appDB, ownerDB := startTimescale(t)
+	base := "alert-" + strings.ToLower(uuid.NewString()[:8])
+	s := seedTenant(t, ownerDB, base)
+	srv := newTestServer(t, appDB, ownerDB)
+
+	ruleID := seedAlertRule(t, ownerDB, s, "temp", ">", 40, "critical", 0)
+
+	t.Run("above threshold fires alert event", func(t *testing.T) {
+		topic := fmt.Sprintf("tenants/%d/devices/%d/telemetry", s.TenantID, s.DeviceID)
+		body := fmt.Sprintf(`{"topic":%q,"payload":%q}`, topic, `{"metric_key":"temp","value":95}`)
+		req := httptest.NewRequest(http.MethodPost, "/internal/mqtt-ingest", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		srv.Routes().ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
+		}
+		var ev struct{ ID int64 }
+		err := ownerDB.QueryRowContext(context.Background(),
+			`SELECT id FROM alert_events WHERE rule_id = $1 AND device_id = $2 AND metric_key = 'temp' AND value = 95 AND severity = 'critical'`,
+			ruleID, s.DeviceID).Scan(&ev.ID)
+		if err != nil {
+			t.Fatalf("alert event missing: %v", err)
+		}
+	})
+
+	t.Run("min_interval dedupes repeat events", func(t *testing.T) {
+		// rule 2: min_interval 900s — lần 2 không được fire thêm.
+		rule2 := seedAlertRule(t, ownerDB, s, "hum", ">", 50, "warn", 900)
+		topic := fmt.Sprintf("tenants/%d/devices/%d/telemetry", s.TenantID, s.DeviceID)
+		body := fmt.Sprintf(`{"topic":%q,"payload":%q}`, topic, `{"metric_key":"hum","value":99}`)
+		for i := 0; i < 2; i++ {
+			req := httptest.NewRequest(http.MethodPost, "/internal/mqtt-ingest", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			srv.Routes().ServeHTTP(w, req)
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
+			}
+		}
+		var n int
+		if err := ownerDB.QueryRowContext(context.Background(),
+			`SELECT count(*) FROM alert_events WHERE rule_id = $1`, rule2).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 1 {
+			t.Fatalf("events = %d, want 1 (min_interval phải dedupe)", n)
+		}
+	})
+
+	t.Run("below threshold no event", func(t *testing.T) {
+		topic := fmt.Sprintf("tenants/%d/devices/%d/telemetry", s.TenantID, s.DeviceID)
+		body := fmt.Sprintf(`{"topic":%q,"payload":%q}`, topic, `{"metric_key":"temp","value":27.5}`)
+		req := httptest.NewRequest(http.MethodPost, "/internal/mqtt-ingest", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		srv.Routes().ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", w.Code)
+		}
+		var n int
+		if err := ownerDB.QueryRowContext(context.Background(),
+			`SELECT count(*) FROM alert_events WHERE rule_id = $1 AND value = 27.5`, ruleID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Fatalf("events = %d, want 0", n)
+		}
+	})
+}

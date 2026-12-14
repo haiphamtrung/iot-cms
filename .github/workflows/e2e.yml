@@ -233,6 +233,14 @@ jobs:
             (SELECT id FROM tenants WHERE name='e2e'),
             '82df77f2e0fbe3106be005faceaa05f08e5ef40c835979a3b49810c838d7530d'
           );
+          -- alert rule: temp > 40 -> critical (SPEC §7). min_interval 0 để
+          -- mỗi lần vượt ngưỡng fire 1 event (dedupe test nằm ở integration).
+          INSERT INTO alert_rules (tenant_id, device_id, metric_key, op, threshold, severity, min_interval_seconds)
+          VALUES (
+            (SELECT id FROM tenants WHERE name='e2e'),
+            (SELECT id FROM devices WHERE name='e2e-dev'),
+            'temp', '>', 40, 'critical', 0
+          );
           SQL
           # Dump lại xem authn callback sẽ thấy gì (debug run 49260922806:
           # mosquitto_pub bị "not authorised" dù seed OK).
@@ -300,7 +308,35 @@ jobs:
             "SELECT metric_key, value FROM measurements WHERE tenant_id=${TENANT} ORDER BY ts"
           [ "$ROWS" = "2" ] || { echo "E2E FAIL: want 2 rows, got $ROWS"; exit 1; }
           echo "E2E PASS: 2 measurements qua EMQX bridge"
-
+      - name: alert E2E — vượt ngưỡng -> alert_events
+        working-directory: deploy
+        run: |
+          # Seed qua alert engine: publish temp=95 (vượt rule >40 ở bước seed)
+          # qua MQTT thật -> EMQX rule engine -> webhook -> api evaluate ->
+          # alert_events phải có row. Alert engine chạy trong handleMqttIngest
+          # (SPEC §7: consume telemetry -> evaluate rules -> insert event).
+          TENANT=$(docker compose -f docker-compose.yml exec -T timescale psql -U iotcms -d iotcms -tAc "SELECT id FROM tenants WHERE name='e2e'")
+          DEV=$(docker compose -f docker-compose.yml exec -T timescale psql -U iotcms -d iotcms -tAc "SELECT id FROM devices WHERE name='e2e-dev'")
+          if ! mosquitto_pub -h localhost -p 1883 \
+            -u "${TENANT}:${DEV}" -P 'e2e-token-123' \
+            -t "tenants/${TENANT}/devices/${DEV}/telemetry" \
+            -m '{"metric_key":"temp","value":95}' \
+            -q 1; then
+            echo 'E2E FAIL: mosquitto_pub alert publish failed'
+            exit 1
+          fi
+          sleep 5
+          ALERTS=$(docker compose -f docker-compose.yml exec -T timescale psql -U iotcms -d iotcms -tAc \
+            "SELECT count(*) FROM alert_events ae JOIN alert_rules ar ON ar.id = ae.rule_id WHERE ae.tenant_id=${TENANT} AND ae.device_id=${DEV} AND ae.metric_key='temp' AND ae.value=95")
+          echo "alert_events(temp=95)=${ALERTS}"
+          [ "${ALERTS:-0}" -ge 1 ] || {
+            echo 'E2E FAIL: alert event missing — dump api logs'
+            docker compose -f docker-compose.yml logs api | tail -20
+            exit 1
+          }
+          docker compose -f docker-compose.yml exec -T timescale psql -U iotcms -d iotcms -c \
+            "SELECT ae.metric_key, ae.value, ae.threshold, ae.severity FROM alert_events ae WHERE ae.tenant_id=${TENANT}"
+          echo "E2E PASS: alert fire qua EMQX rule engine"
       - name: rule engine resolves INGEST_SHARED_SECRET
         run: |
           # secret đúng (changeme-ingest từ env compose) -> không phải 401.

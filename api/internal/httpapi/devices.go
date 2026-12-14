@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/haiphamtrung/iot-cms/api/internal/alert"
 	"github.com/haiphamtrung/iot-cms/api/internal/auth"
 )
 
@@ -18,11 +19,12 @@ type Server struct {
 	ownerDB      *sql.DB // role owner — chỉ dùng cho login query + internal MQTT auth/ACL/ingest (không tenant ctx)
 	jwtSecret    []byte
 	jwtTTL       time.Duration
-	ingestSecret string // shared secret webhook /internal/mqtt-ingest (rỗng = tắt)
+	ingestSecret string        // shared secret webhook /internal/mqtt-ingest (rỗng = tắt)
+	alerts       *alert.Engine // nil = tắt alert engine
 }
 
 func NewServer(appDB, ownerDB *sql.DB, jwtSecret []byte, jwtTTL time.Duration, ingestSecret string) *Server {
-	return &Server{appDB: appDB, ownerDB: ownerDB, jwtSecret: jwtSecret, jwtTTL: jwtTTL, ingestSecret: ingestSecret}
+	return &Server{appDB: appDB, ownerDB: ownerDB, jwtSecret: jwtSecret, jwtTTL: jwtTTL, ingestSecret: ingestSecret, alerts: alert.NewEngine(appDB)}
 }
 
 func (s *Server) Routes() http.Handler {
