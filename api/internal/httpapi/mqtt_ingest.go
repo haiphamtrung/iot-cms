@@ -56,15 +56,15 @@ func (s *Server) handleMqttIngest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	metrics := mqtt.ParsePayload([]byte(req.Payload))
-	if len(metrics) == 0 {
+	ms := mqtt.ParsePayload([]byte(req.Payload))
+	if len(ms) == 0 {
 		// Payload không có metric số hợp lệ — ACK để EMQX không retry action.
 		writeJSON(w, http.StatusOK, map[string]any{"ingested": 0})
 		return
 	}
-	ms := make([]mqtt.Measurement, 0, len(metrics))
-	for k, v := range metrics {
-		ms = append(ms, mqtt.Measurement{TenantID: tenantID, DeviceID: deviceID, MetricKey: k, Value: v})
+	for i := range ms {
+		ms[i].TenantID = tenantID
+		ms[i].DeviceID = deviceID
 	}
 	// tenant_id lấy từ topic (đã verify device thuộc tenant ở query trên);
 	// mqtt.Ingest kiểm tra tenant ctx khớp lần nữa trong transaction (SPEC §3).

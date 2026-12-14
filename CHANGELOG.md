@@ -9,6 +9,13 @@
   topic forge cho device đã xoá), ghi qua `mqtt.Ingest` (transaction tenant ctx).
   Secret shared qua query `?key=` + `INGEST_SHARED_SECRET` (constant-time compare;
   rỗng = tắt) — EMQX 5 HTTP action không gửi được custom header.
+- **Payload telemetry đồng bộ SPEC §5**: `mqtt.ParsePayload` giờ nhận cả
+  `{"metric_key","value","ts"}` (ts RFC3339 optional) và
+  `{"metrics":[{...},{...}]}`, ưu tiên trước flat map `{"k": v}` (v1, giữ
+  tương thích ngược). Trả `[]Measurement` thay vì `map[string]float64`;
+  item thiếu `metric_key`/`value` hoặc ts sai format bị bỏ qua không fail
+  cả batch. `Measurement.TS` + `mqtt.Ingest`: ghi `ts` device gửi nếu có,
+  không thì `now()`. Tests: `TestParsePayload` 8 subtest.
 - `deploy/emqx/emqx.conf`: rule engine data bridge match
   `tenants/+/devices/+/telemetry` → HTTP POST về API. Compose + `.env.example`
   thêm `INGEST_SHARED_SECRET`.

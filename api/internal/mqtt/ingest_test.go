@@ -1,6 +1,9 @@
 package mqtt
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestTopicParse(t *testing.T) {
 	cases := []struct {
@@ -29,18 +32,90 @@ func TestTopicParse(t *testing.T) {
 	}
 }
 
+func indexByKey(ms []Measurement) map[string]float64 {
+	m := make(map[string]float64, len(ms))
+	for _, x := range ms {
+		m[x.MetricKey] = x.Value
+	}
+	return m
+}
+
 func TestParsePayload(t *testing.T) {
-	m := ParsePayload([]byte(`{"temp": 21.5, "hum": 60, "label": "x", "n": 3}`))
-	if m == nil {
-		t.Fatal("nil map")
-	}
-	if m["temp"] != 21.5 || m["hum"] != 60 || m["n"] != 3 {
-		t.Fatalf("values wrong: %v", m)
-	}
-	if _, hasLabel := m["label"]; hasLabel {
-		t.Fatal("non-numeric value should be skipped")
-	}
-	if ParsePayload([]byte(`not json`)) != nil {
-		t.Fatal("expected nil on bad json")
-	}
+	t.Run("flat map backward compat", func(t *testing.T) {
+		ms := ParsePayload([]byte(`{"temp": 21.5, "hum": 60, "label": "x", "n": 3}`))
+		if ms == nil {
+			t.Fatal("nil slice")
+		}
+		m := indexByKey(ms)
+		if m["temp"] != 21.5 || m["hum"] != 60 || m["n"] != 3 {
+			t.Fatalf("values wrong: %v", m)
+		}
+		if len(ms) != 3 {
+			t.Fatalf("non-numeric value should be skipped, got %v", ms)
+		}
+	})
+
+	t.Run("spec single metric", func(t *testing.T) {
+		ms := ParsePayload([]byte(`{"metric_key":"temp","value":27.5}`))
+		if len(ms) != 1 || ms[0].MetricKey != "temp" || ms[0].Value != 27.5 {
+			t.Fatalf("got %+v", ms)
+		}
+		if !ms[0].TS.IsZero() {
+			t.Fatal("expected zero TS when ts absent")
+		}
+	})
+
+	t.Run("spec single metric with rfc3339 ts", func(t *testing.T) {
+		// json.Marshal map[string]any đổi field order (ts trước value) —
+		// parser phải không phụ thuộc thứ tự field.
+		ms := ParsePayload([]byte(`{"ts":"2026-12-14T10:30:00Z","metric_key":"temp","value":27.5}`))
+		if len(ms) != 1 || ms[0].Value != 27.5 {
+			t.Fatalf("got %+v", ms)
+		}
+		want := time.Date(2026, 12, 14, 10, 30, 0, 0, time.UTC)
+		if !ms[0].TS.Equal(want) {
+			t.Fatalf("ts = %v, want %v", ms[0].TS, want)
+		}
+	})
+
+	t.Run("spec single metric invalid ts falls back to zero", func(t *testing.T) {
+		ms := ParsePayload([]byte(`{"metric_key":"temp","value":1,"ts":"not-a-date"}`))
+		if len(ms) != 1 || !ms[0].TS.IsZero() {
+			t.Fatalf("got %+v", ms)
+		}
+	})
+
+	t.Run("spec metrics array", func(t *testing.T) {
+		ms := ParsePayload([]byte(`{"metrics":[{"metric_key":"temp","value":27.5},{"metric_key":"hum","value":60,"ts":"2026-12-14T11:00:00Z"},{"metric_key":"","value":9},{"metric_key":"bad"}]}`))
+		if len(ms) != 2 {
+			t.Fatalf("want 2 valid metrics, got %+v", ms)
+		}
+		if ms[0].MetricKey != "temp" || ms[0].Value != 27.5 {
+			t.Fatalf("first wrong: %+v", ms[0])
+		}
+		if ms[1].MetricKey != "hum" || ms[1].Value != 60 || ms[1].TS.IsZero() {
+			t.Fatalf("second wrong: %+v", ms[1])
+		}
+	})
+
+	t.Run("spec format wins over flat keys", func(t *testing.T) {
+		// object có metric_key+value → không được rơi xuống flat map
+		ms := ParsePayload([]byte(`{"metric_key":"temp","value":27.5,"extra":1}`))
+		if len(ms) != 1 || ms[0].MetricKey != "temp" {
+			t.Fatalf("got %+v", ms)
+		}
+	})
+
+	t.Run("bad json returns nil", func(t *testing.T) {
+		if ParsePayload([]byte(`not json`)) != nil {
+			t.Fatal("expected nil on bad json")
+		}
+	})
+
+	t.Run("valid json without metrics returns empty", func(t *testing.T) {
+		ms := ParsePayload([]byte(`{"a":"x"}`))
+		if ms == nil || len(ms) != 0 {
+			t.Fatalf("expected empty slice, got %v", ms)
+		}
+	})
 }
