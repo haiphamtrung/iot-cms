@@ -8,6 +8,20 @@ isolation, MQTT auth/ACL callbacks).
 
 
 ### Fixed
+- Rà soát toàn bộ Phase 1 — server thật chạy `NewServer(appDB, appDB, ...)`:
+  ownerDB == appDB nên login (tra `users` — bảng FORCE RLS, query trước-tenant-ctx)
+  fail-closed → 401 mọi request khi chạy bằng role app. Nay `main.go` đọc
+  `MIGRATE_DATABASE_URL` (owner, env mới trong config) làm ownerDB; rỗng thì giữ
+  hành vi cũ. `docker-compose.yml` service api được thêm env này.
+- Rà soát Phase 1: `listMeasurements` query `measurements` trực tiếp bằng appDB
+  không qua transaction tenant ctx (sai SPEC §3 — measurements không FORCE nên
+  query không ctx trả 0 rows, pooled connection còn có thể leak ctx). Bọc trong
+  `withTenant` như các handler khác.
+- `deploy/emqx/emqx.conf` thiếu cấu hình authentication/authorization → EMQX mặc
+  định cho MỌI client connect + publish topic bất kỳ (bypass device token). Thêm
+  HTTP callback `password_based` + ACL sources về `/internal/mqtt-auth` và
+  `/internal/mqtt-acl` (SPEC §4/ADR-0005).
+- gofmt toàn bộ api (file từng bị thiếu newline cuối; một số import lệch thứ tự).
 - ROOT CAUSE CI fail 13/14 (RLS "không hoạt động"): `openPair` đổi credential
   DSN bằng `strings.Replace("user="+…)` — no-op với DSN dạng URL
   (`postgres://user:pass@host/db` trong ci.yml) nên appDB thực chất connect

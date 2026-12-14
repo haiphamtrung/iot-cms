@@ -39,10 +39,10 @@ func TestJWTSignVerify(t *testing.T) {
 
 func TestParseDeviceUsername(t *testing.T) {
 	cases := []struct {
-		in   string
-		ok   bool
-		ten  int64
-		dev  int64
+		in  string
+		ok  bool
+		ten int64
+		dev int64
 	}{
 		{"1:2", true, 1, 2},
 		{"12345:67890", true, 12345, 67890},

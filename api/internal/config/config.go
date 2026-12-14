@@ -8,18 +8,20 @@ import (
 )
 
 type Config struct {
-	DatabaseURL string        // role iotcms_app (runtime)
-	HTTPAddr    string        // :8080
-	JWTSecret   []byte        // HS256
-	JWTTTL      time.Duration // mặc định 24h
+	DatabaseURL        string        // role iotcms_app (runtime)
+	MigrateDatabaseURL string        // owner (login tra users); rỗng = dùng cùng DatabaseURL
+	HTTPAddr           string        // :8080
+	JWTSecret          []byte        // HS256
+	JWTTTL             time.Duration // mặc định 24h
 }
 
 func FromEnv() (Config, error) {
 	cfg := Config{
-		DatabaseURL: os.Getenv("DATABASE_URL"),
-		HTTPAddr:    envOr("HTTP_ADDR", ":8080"),
-		JWTSecret:   []byte(os.Getenv("JWT_SECRET")),
-		JWTTTL:      24 * time.Hour,
+		DatabaseURL:        os.Getenv("DATABASE_URL"),
+		MigrateDatabaseURL: os.Getenv("MIGRATE_DATABASE_URL"),
+		HTTPAddr:           envOr("HTTP_ADDR", ":8080"),
+		JWTSecret:          []byte(os.Getenv("JWT_SECRET")),
+		JWTTTL:             24 * time.Hour,
 	}
 	if cfg.DatabaseURL == "" {
 		return cfg, fmt.Errorf("DATABASE_URL required")

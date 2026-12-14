@@ -283,23 +283,33 @@ func (s *Server) listMeasurements(w http.ResponseWriter, r *http.Request) {
 	}
 	query := `SELECT ts, metric_key, value FROM measurements WHERE ` + where +
 		` ORDER BY ts DESC LIMIT $2`
-	rows, err := s.appDB.QueryContext(r.Context(), query, args...)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad query")
-		return
-	}
-	defer rows.Close()
+	// Query PHẢI đi qua transaction có tenant ctx (SPEC §3): measurements chỉ
+	// có policy USING, không FORCE — query trực tiếp bằng appDB sẽ chạy với
+	// app.tenant_id chưa set (fail-closed, 0 rows) hoặc tệ hơn nếu ctx lọt
+	// từ connection trước vào pooled tx.
 	type m struct {
 		Ts        time.Time `json:"ts"`
 		MetricKey string    `json:"metric_key"`
 		Value     float64   `json:"value"`
 	}
 	out := []m{}
-	for rows.Next() {
-		var x m
-		if err := rows.Scan(&x.Ts, &x.MetricKey, &x.Value); err == nil {
-			out = append(out, x)
+	err := withTenant(r.Context(), s.appDB, claimsFrom(r).TenantID, func(q queryer) error {
+		rows, err := q.QueryContext(r.Context(), query, args...)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var x m
+			if err := rows.Scan(&x.Ts, &x.MetricKey, &x.Value); err == nil {
+				out = append(out, x)
+			}
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad query")
+		return
 	}
 	writeJSON(w, http.StatusOK, out)
 }
