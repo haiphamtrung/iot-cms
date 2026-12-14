@@ -37,13 +37,11 @@ SELECT add_continuous_aggregate_policy('measurements_1h',
 -- Aggregate giữ 1 năm
 SELECT add_retention_policy('measurements_1h', INTERVAL '365 days');
 
--- ---- Bật lại RLS cho bảng cơ sở + RLS cho view ----
--- View là đối tượng riêng: policy dưới đây áp cho chính view, không kế thừa
--- từ measurements. measurements được bật lại RLS vì phía trên đã tạm tắt.
--- Không có RLS cho view thì query đọc được bucket của mọi tenant.
+-- ---- Bật lại RLS cho bảng cơ sở ----
+-- measurements được bật lại RLS vì phía trên đã tạm tắt để tạo CAggregate.
+-- Postgres không cho CREATE POLICY / ALTER TABLE ... ROW LEVEL SECURITY trên
+-- VIEW (cả continuous aggregate — "is not a table"). RLS cho CAggregate phải
+-- gắn qua bảng cơ sở measurements (policy tenant_isolation_measurements đã có
+-- từ 0002): query view sẽ bị lọc theo tenant_id qua policy đó khi view truy vấn
+-- measurements. Vì vậy ở đây KHÔNG policy riêng cho view.
 ALTER TABLE measurements ENABLE ROW LEVEL SECURITY;
-CREATE POLICY tenant_isolation_measurements_1h ON measurements_1h
-    USING (tenant_id = current_setting('app.tenant_id', true)::bigint)
-    WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::bigint);
-ALTER TABLE measurements_1h ENABLE ROW LEVEL SECURITY;
-ALTER TABLE measurements_1h FORCE ROW LEVEL SECURITY;

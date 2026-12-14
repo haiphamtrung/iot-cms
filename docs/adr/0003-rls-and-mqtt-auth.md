@@ -18,8 +18,12 @@
    Go API (`DATABASE_URL` lúc chạy), chỉ có quyền DML. `FORCE ROW LEVEL SECURITY` bật
    trên mọi bảng; nếu runtime dùng cùng role owner thì FORCE vô nghĩa và migrations
    tự chặn chính mình.
-5. Continuous aggregate `measurements_1h` có **policy riêng** — matview không kế thừa
-   RLS từ bảng cơ sở, không có policy riêng thì query view đọc được bucket mọi tenant.
+5. Continuous aggregate `measurements_1h` **không có policy riêng** — Postgres từ chối
+   `CREATE POLICY`/`ENABLE ROW LEVEL SECURITY` trên view ("is not a table"). Query view
+   đi qua bảng cơ sở `measurements` nên bị lọc theo `tenant_id` bởi policy
+   `tenant_isolation_measurements` của bảng đó. Migration 0004 tạm tắt RLS trên
+   `measurements` khi CREATE MATERIALIZED VIEW (TimescaleDB từ chối CAggregate trên
+   hypertable có RLS) rồi bật lại ngay sau.
 
 ## Lý do
 

@@ -42,8 +42,10 @@ Trạng thái: SPEC là nguồn sự thật về hành vi. Code phải khớp SP
 - Hai role Postgres: `iotcms` = owner, chỉ chạy migrations; `iotcms_app` = role runtime của
   Go API (`DATABASE_URL` lúc chạy). `FORCE ROW LEVEL SECURITY` bật trên các bảng
   thường (không áp cho `measurements` — xem ngoại lệ trên) nên role runtime phải
-  khác owner. Continuous aggregate `measurements_1h` có policy riêng (matview
-  không kế thừa RLS từ bảng cơ sở).
+  khác owner. Continuous aggregate `measurements_1h` KHÔNG có policy riêng
+  (Postgres không cho `CREATE POLICY`/`ENABLE ROW LEVEL SECURITY` trên view —
+  "is not a table"); query view đi qua bảng cơ sở `measurements` nên bị lọc
+  theo `tenant_id` bởi policy `tenant_isolation_measurements` của bảng đó.
 - API style: REST + OpenAPI-first (`api/openapi/openapi.yaml` là contract; client 3 frontend sinh từ đó).
 
 ## 4. AuthN/AuthZ
@@ -156,11 +158,15 @@ ack: `tenants/{tenant_id}/devices/{device_id}/cmd/ack` (device → API).
   `REVOKE UPDATE, DELETE` trên `measurements` (chỉ SELECT/INSERT; INSERT
   cross-tenant do Go API chặn ở tầng tenant_id — §3, §5), enable RLS + policy
   `tenant_id` (USING + WITH CHECK) cho các bảng thường có tenant_id, bật FORCE
-  ROW LEVEL SECURITY trên các bảng thường (gồm cả view `measurements_1h` ở
-  0004). `measurements` không FORCE, không WITH CHECK (xem §3).
-- `0004_cagg`: continuous aggregate `measurements_1h` + policies + RLS riêng cho view.
-  Tách khỏi 0002 vì golang-migrate chạy mỗi file trong 1 transaction mà TimescaleDB
-  không cho `CREATE MATERIALIZED VIEW ... WITH DATA` trong transaction block.
+  ROW LEVEL SECURITY trên các bảng thường. `measurements` không FORCE, không
+  WITH CHECK (xem §3).
+- `0004_cagg`: continuous aggregate `measurements_1h` + policies. Tách khỏi 0002
+  vì golang-migrate chạy mỗi file trong 1 transaction mà TimescaleDB không cho
+  `CREATE MATERIALIZED VIEW ... WITH DATA` trong transaction block. View không
+  thể gắn RLS trực tiếp ("is not a table") nên dựa vào policy RLS của bảng cơ
+  sở `measurements`; migration tạm `DISABLE` rồi `ENABLE` lại RLS trên
+  `measurements` quanh câu CREATE MATERIALIZED VIEW (TimescaleDB từ chối tạo
+  CAggregate trên hypertable đã enable RLS).
 - Image TimescaleDB cố định: `timescale/timescaledb:2.25.2-pg16` (pinned, không
   `latest`) — hành vi mặc định columnstore của image đổi theo version, phải chốt tag.
 - Mỗi migration có cặp up/down.

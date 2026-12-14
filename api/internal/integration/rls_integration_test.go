@@ -405,6 +405,21 @@ func TestRLSContinuousAggregateIsolation(t *testing.T) {
 	}
 }
 
+// TestCaggViewNoRLS ghi lại hành vi Postgres: continuous aggregate là view,
+// không gắn được RLS trực tiếp ("is not a table") — cách ly theo tenant đạt
+// được nhờ policy RLS của bảng cơ sở measurements áp lên query khi view
+// truy vấn bảng đó. Test này confirm migration 0004 không (và không thể)
+// gắn policy cho view.
+func TestCaggViewNoRLS(t *testing.T) {
+	appDB, ownerDB := startTimescale(t)
+	_, err := ownerDB.ExecContext(context.Background(),
+		`CREATE POLICY should_fail ON measurements_1h USING (true)`)
+	if err == nil {
+		t.Fatal("mong đợi CREATE POLICY trên continuous aggregate bị từ chối nhưng lại thành công")
+	}
+	_ = appDB
+}
+
 // ---- Callback auth/ACL với DB thật ----
 
 func newTestServer(t *testing.T, appDB, ownerDB *sql.DB) *httpapi.Server {
