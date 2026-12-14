@@ -24,6 +24,11 @@
   `compose up`; `.gitignore` loại file rendered (chứa secret).
 
 ### Added
+- 
+  ACK API cho alert event (SPEC §7): `PATCH /api/v1/alerts/{id}` (admin JWT) set
+  `acknowledged_by`/`acknowledged_at` qua tenant ctx RLS — event tenant khác 404,
+  ack lại idempotent 200. Integration test fire alert thật qua webhook rồi assert
+  row acked trong Postgres.
 
 - Alert engine Phase 2 (SPEC §7): evaluate `alert_rules` sau mỗi batch
   telemetry ingest (vượt ngưỡng op/threshold per-metric, severity,
