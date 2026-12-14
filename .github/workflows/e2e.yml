@@ -19,7 +19,7 @@ jobs:
           POSTGRES_USER: iotcms
           POSTGRES_PASSWORD: iotcms
           APP_DB_PASSWORD: appsecret
-          JWT_SECRET: e2e-jwt-secret
+          JWT_SECRET: e2e-jwt-secret-must-be-16-bytes
           INGEST_SHARED_SECRET: changeme-ingest
         run: |
           # Compose đọc biến từ process env (step env) khi interpolate, nhưng
@@ -149,7 +149,7 @@ jobs:
           POSTGRES_USER: iotcms
           POSTGRES_PASSWORD: iotcms
           APP_DB_PASSWORD: appsecret
-          JWT_SECRET: e2e-jwt-secret
+          JWT_SECRET: e2e-jwt-secret-must-be-16-bytes
           INGEST_SHARED_SECRET: changeme-ingest
         run: |
           # Export env + ghi lại .env: compose v2 ưu tiên process env hơn .env
