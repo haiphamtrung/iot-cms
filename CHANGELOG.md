@@ -24,6 +24,12 @@
   `compose up`; `.gitignore` loại file rendered (chứa secret).
 
 ### Added
+
+- Alert engine Phase 2 (SPEC §7): evaluate `alert_rules` sau mỗi batch
+  telemetry ingest (vượt ngưỡng op/threshold per-metric, severity,
+  dedupe theo `min_interval_seconds`), insert `alert_events`. Eval lỗi
+  không fail ingest. E2E chứng minh end-to-end: publish temp=95 qua MQTT
+  → EMQX rule engine → webhook → api → row trong `alert_events`.
 - Wiring telemetry ingest end-to-end (SPEC §5): `POST /internal/mqtt-ingest`
   — EMQX webhook nhận `{topic, payload}`, parse topic `tenants/{t}/devices/{d}/telemetry`
   (`mqtt.TopicParse`), verify device tồn tại + thuộc tenant qua ownerDB (chống
