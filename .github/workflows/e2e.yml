@@ -192,19 +192,15 @@ jobs:
           docker compose -f deploy/docker-compose.yml logs api | tail -40 || true
           echo "==== api ps ===="
           docker compose -f deploy/docker-compose.yml ps api || true
-          echo "==== emqx resources ===="
-          TOKEN_JSON=$(curl -s -X POST http://localhost:18083/api/v5/login \
-            -H 'content-type: application/json' \
-            -d '{"username":"admin","password":"public"}')
-          BEARER=$(python3 -c "import json,sys; print(json.loads(sys.argv[1]).get('value',''))" "$TOKEN_JSON" 2>/dev/null || true)
-          curl -s http://localhost:18083/api/v5/resources -H "authorization: Bearer $BEARER" | head -c 2000; echo
+          # (endpoint /api/v5/resources trả 404 trong 5.10.6 — bỏ.)
 
       - name: seed tenant + device + token
         working-directory: deploy
         env:
           PGPASSWORD: iotcms
         run: |
-          docker compose -f deploy/docker-compose.yml exec -T timescale psql -U iotcms -d iotcms -v ON_ERROR_STOP=1 <<'SQL'
+          # working-directory=deploy -> path tương đối là docker-compose.yml
+          docker compose -f docker-compose.yml exec -T timescale psql -U iotcms -d iotcms -v ON_ERROR_STOP=1 <<'SQL'
           -- owner role bypass FORCE RLS: seed trực tiếp
           INSERT INTO tenants (name) VALUES ('e2e');
           INSERT INTO devices (tenant_id, name) VALUES
