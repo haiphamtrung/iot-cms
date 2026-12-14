@@ -194,7 +194,9 @@ ack: `tenants/{tenant_id}/devices/{device_id}/cmd/ack` (device → API).
   `JWT_TTL` (Go duration, mặc định 24h), `INGEST_SHARED_SECRET`.
   `HTTP_ADDR` ưu tiên `PORT` (mặc định `:8080`). `MQTT_URL` là khai báo — v1 Go API
   không connect MQTT trực tiếp (nhận telemetry qua webhook EMQX `/internal/mqtt-ingest`).
-  Secret không commit; `.env.example` có sẵn.
+  Secret không commit. Template env là `.env.example` ở repo root — docker compose chạy
+  từ `deploy/` nên phải copy trước khi up: `cp .env.example deploy/.env` rồi điền secrets
+  (bỏ sót bước này, compose up với `${VAR}` rỗng → api fail boot hoặc chạy sai cấu hình).
 - Verify: `make verify` chạy integration test với DB thật (testcontainers/CI service) + smoke test end-to-end.
 
 ## 10. Nghĩa vụ kiểm chứng (verify)
