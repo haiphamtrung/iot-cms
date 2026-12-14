@@ -29,9 +29,13 @@ func (s *Server) handleMqttIngest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Payload chấp nhận 2 dạng (EMQX webhook body là string; unit/integration
+	// test và curl tay gửi object JSON — SPEC §5):
+	//   {"topic":"...", "payload":"<json string>"}
+	//   {"topic":"...", "payload":{"metric_key":"temp","value":27.5}}
 	var req struct {
-		Topic   string `json:"topic"`
-		Payload string `json:"payload"`
+		Topic   string          `json:"topic"`
+		Payload json.RawMessage `json:"payload"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad request")
@@ -56,7 +60,15 @@ func (s *Server) handleMqttIngest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	ms := mqtt.ParsePayload([]byte(req.Payload))
+	// chuẩn hoá payload: string -> bytes thô; object/array -> marshal lại.
+	var payloadBytes []byte
+	var payloadStr string
+	if err := json.Unmarshal(req.Payload, &payloadStr); err == nil {
+		payloadBytes = []byte(payloadStr)
+	} else {
+		payloadBytes = req.Payload
+	}
+	ms := mqtt.ParsePayload(payloadBytes)
 	if len(ms) == 0 {
 		// Payload không có metric số hợp lệ — ACK để EMQX không retry action.
 		writeJSON(w, http.StatusOK, map[string]any{"ingested": 0})
