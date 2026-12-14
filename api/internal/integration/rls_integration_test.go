@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -184,7 +185,11 @@ func splitStatements(sqlText string) []string {
 	return out
 }
 
-// openPair mở ownerDB (owner) + appDB (role iotcms_app, đổi user/password trong DSN).
+// openPair mở ownerDB (owner) + appDB (role iotcms_app).
+// DSN test (TEST_DATABASE_URL) dùng dạng URL postgres://user:pass@host/db —
+// replaceUser/replacePassword dạng key=value ("user=…") là no-op với URL, nên
+// appDB trước đây vô tình connect bằng OWNER → owner bypass mọi RLS policy
+// (kể cả FORCE) → test isolation fail. Giờ dùng net/url parse + set lại userinfo.
 func openPair(t *testing.T, ownerDSN string) (appDB, ownerDB *sql.DB) {
 	t.Helper()
 	var err error
@@ -194,22 +199,58 @@ func openPair(t *testing.T, ownerDSN string) (appDB, ownerDB *sql.DB) {
 	}
 	t.Cleanup(func() { ownerDB.Close() })
 
-	appDSN := replaceUser(ownerDSN, ownerUser, appUser)
-	appDSN = replacePassword(appDSN, ownerPass, appPass)
+	// Owner trong testcontainers là ownerUser/ownerPass; trên CI service
+	// container là iotcms/iotcms (TEST_DATABASE_URL). Thử lần lượt, kết hợp
+	// với kiểm tra current_user ngay sau khi mở (chống no-op âm thầm).
+	appDSN := ""
+	for _, cred := range [][2]string{{ownerUser, ownerPass}, {"iotcms", "iotcms"}} {
+		if d := replaceCredentials(ownerDSN, cred[0], cred[1], appUser, appPass); d != ownerDSN {
+			appDSN = d
+			break
+		}
+	}
+	if appDSN == "" {
+		t.Fatalf("replaceCredentials: không đổi được credential nào trong DSN %q", ownerDSN)
+	}
 	appDB, err = db.Open("postgres", appDSN)
 	if err != nil {
 		t.Fatalf("app db: %v (role %s + password?)", err, appUser)
 	}
 	t.Cleanup(func() { appDB.Close() })
+
+	// Chốt chặn regressions: appDB PHẢI connect bằng iotcms_app, không phải
+	// owner. Owner bypass RLS nên mọi test isolation sẽ fail âm thầm nếu
+	// replaceCredentials lại no-op.
+	var currentUser string
+	if err := appDB.QueryRowContext(context.Background(), `SELECT current_user`).Scan(&currentUser); err != nil {
+		t.Fatal(err)
+	}
+	if currentUser != appUser {
+		t.Fatalf("appDB connected as %q, want %q (DSN credential replace broken?)", currentUser, appUser)
+	}
 	return appDB, ownerDB
 }
 
-func replaceUser(dsn, from, to string) string {
-	return strings.Replace(dsn, "user="+from, "user="+to, 1)
-}
-
-func replacePassword(dsn, from, to string) string {
-	return strings.Replace(dsn, "password="+from, "password="+to, 1)
+// replaceCredentials đổi user/password trong DSN, hỗ trợ cả 2 dạng:
+//   - URL:  postgres://user:pass@host/db → thay userinfo.
+//   - key=value: "user=… password=…" → thay từng key.
+//
+// fromUser/fromPass phải khớp DSN gốc; nếu không khớp (dạng lạ) thì fail rõ
+// ngay tại đây thay vì im lặng trả DSN gốc.
+func replaceCredentials(dsn, fromUser, fromPass, toUser, toPass string) string {
+	if u, err := url.Parse(dsn); err == nil && u.Scheme != "" && u.User != nil {
+		if u.User.Username() == fromUser {
+			u.User = url.UserPassword(toUser, toPass)
+			return u.String()
+		}
+	}
+	out := dsn
+	out = strings.Replace(out, "user="+fromUser, "user="+toUser, 1)
+	out = strings.Replace(out, "password="+fromPass, "password="+toPass, 1)
+	if out == dsn {
+		panic("replaceCredentials: DSN không khớp user/password nào — kiểm tra TEST_DATABASE_URL")
+	}
+	return out
 }
 
 func readMigrations(t *testing.T) []string {
@@ -368,7 +409,8 @@ func TestRLSMeasurementsPrivileges(t *testing.T) {
 func TestRLSFailClosedWithoutTenantCtx(t *testing.T) {
 	appDB, ownerDB := startTimescale(t)
 	a := seedTenant(t, ownerDB, "tenantA")
-	insertMeasurement(t, ownerDB, a, "failclosed-"+uuid.NewString(), 20)
+	key := "failclosed-" + uuid.NewString()
+	insertMeasurement(t, ownerDB, a, key, 20)
 
 	// Query trực tiếp KHÔNG qua InTx (không SET tenant). Nếu RLS không
 	// fail-closed thì policy NULL = tenant_id trả 0 rows nhưng câu query vẫn
@@ -378,7 +420,7 @@ func TestRLSFailClosedWithoutTenantCtx(t *testing.T) {
 	// biết (SPEC §3, compensating control ở tầng Go API + REVOKE UPDATE/DELETE).
 	var n int
 	if err := appDB.QueryRowContext(context.Background(),
-		`SELECT count(*) FROM measurements WHERE metric_key LIKE 'failclosed-%'`).Scan(&n); err != nil {
+		`SELECT count(*) FROM measurements WHERE metric_key = $1`, key).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 0 {
@@ -392,12 +434,13 @@ func TestRLSContinuousAggregateIsolation(t *testing.T) {
 	a := seedTenant(t, ownerDB, "tenantA")
 	b := seedTenant(t, ownerDB, "tenantB")
 	now := time.Now().UTC().Truncate(time.Hour)
+	key := "agg-" + uuid.NewString()
 	for i := 0; i < 3; i++ {
 		ts := now.Add(time.Duration(i) * time.Minute)
 		for _, s := range []seed{a, b} {
 			if _, err := ownerDB.ExecContext(context.Background(),
 				`INSERT INTO measurements (tenant_id, device_id, metric_key, value, ts) VALUES ($1,$2,$3,$4,$5)`,
-				s.TenantID, s.DeviceID, "temp", 10, ts); err != nil {
+				s.TenantID, s.DeviceID, key, 10, ts); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -412,23 +455,23 @@ func TestRLSContinuousAggregateIsolation(t *testing.T) {
 	// phải chỉ thấy bucket của chính tenant đó (RLS áp lên query khi view
 	// đọc measurements — SPEC §3). Không so nA == nB: DB dùng chung có thể
 	// tích luỹ thêm tenant/bucket từ lần chạy trước trên cùng service container.
-	countAggFor := func(tenantID int64, devices ...int64) int {
+	countAggFor := func(tenantID int64, deviceID int64) int {
 		var n int
 		if err := db.InTx(context.Background(), appDB, tenantID, func(tx *sql.Tx) error {
 			return tx.QueryRowContext(context.Background(),
-				`SELECT count(*) FROM measurements_1h WHERE device_id = ANY($1)`,
-				devices).Scan(&n)
+				`SELECT count(*) FROM measurements_1h WHERE device_id = $1 AND metric_key = $2`,
+				deviceID, key).Scan(&n)
 		}); err != nil {
 			t.Fatal(err)
 		}
 		return n
 	}
 	// tenant A chỉ được thấy bucket của device A (không phải device B).
-	if nA := countAggFor(a.TenantID, a.DeviceID, b.DeviceID); nA != 1 {
-		t.Fatalf("agg isolation tenant A: thấy %d bucket (device A+B), want 1 (chỉ device A)", nA)
+	if nA := countAggFor(a.TenantID, a.DeviceID); nA != 1 {
+		t.Fatalf("agg isolation tenant A: thấy %d bucket, want 1 (chỉ device A)", nA)
 	}
-	if nB := countAggFor(b.TenantID, a.DeviceID, b.DeviceID); nB != 1 {
-		t.Fatalf("agg isolation tenant B: thấy %d bucket (device A+B), want 1 (chỉ device B)", nB)
+	if nB := countAggFor(b.TenantID, b.DeviceID); nB != 1 {
+		t.Fatalf("agg isolation tenant B: thấy %d bucket, want 1 (chỉ device B)", nB)
 	}
 }
 

@@ -3,6 +3,16 @@
 ## [Unreleased]
 
 ### Fixed
+- ROOT CAUSE CI fail 13/14 (RLS "không hoạt động"): `openPair` đổi credential
+  DSN bằng `strings.Replace("user="+…)` — no-op với DSN dạng URL
+  (`postgres://user:pass@host/db` trong ci.yml) nên appDB thực chất connect
+  bằng OWNER → owner bypass mọi policy kể cả FORCE. Thay bằng
+  `replaceCredentials` (parse `net/url`, set `url.UserPassword`; fallback
+  key=value; panic nếu không khớp) + assert `SELECT current_user` = `iotcms_app`
+  ngay sau khi mở để không bao giờ regress lại âm thầm.
+- Test isolation với DB dùng chung: metric_key UUID riêng cho mọi test
+  (`iso-…`, `priv-…`, `failclosed-…`, `agg-…`); agg count theo
+  `(device_id, metric_key)`.
 - Integration test vẫn fail lần 14 trên DB dùng chung: `seedTenant` giờ gắn UUID
   vào name (mọi lần chạy test không đụng unique key tenants/devices/users/tokens,
   bỏ hết ON CONFLICT vì không còn cần); metric_key các test dùng UUID riêng
