@@ -5,10 +5,9 @@ ALTER TABLE device_tokens NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE alert_rules   NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE alert_events  NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE measurements  NO FORCE ROW LEVEL SECURITY;
-ALTER TABLE measurements_1h NO FORCE ROW LEVEL SECURITY;
 
-DROP POLICY IF EXISTS tenant_isolation_measurements_1h ON measurements_1h;
-ALTER TABLE measurements_1h DISABLE ROW LEVEL SECURITY;
+
+
 
 DROP POLICY IF EXISTS tenant_isolation_measurements ON measurements;
 DROP POLICY IF EXISTS tenant_isolation_alert_events ON alert_events;

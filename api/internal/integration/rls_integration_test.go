@@ -157,6 +157,7 @@ func readMigrations(t *testing.T) []string {
 		"../../migrations/0001_init.up.sql",
 		"../../migrations/0002_timescale.up.sql",
 		"../../migrations/0003_rls.up.sql",
+		"../../migrations/0004_cagg.up.sql",
 	} {
 		b, err := readFile(f)
 		if err != nil {

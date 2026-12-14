@@ -70,16 +70,7 @@ CREATE POLICY tenant_isolation_measurements ON measurements
     USING (tenant_id = current_setting('app.tenant_id', true)::bigint)
     WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::bigint);
 
--- ---- 4. Continuous aggregate KHÔNG kế thừa RLS từ bảng cơ sở.
--- measurements_1h là matview nên phải policy riêng, nếu không query view
--- sẽ đọc được bucket của mọi tenant.
-CREATE POLICY tenant_isolation_measurements_1h ON measurements_1h
-    USING (tenant_id = current_setting('app.tenant_id', true)::bigint)
-    WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::bigint);
-ALTER TABLE measurements_1h ENABLE ROW LEVEL SECURITY;
-ALTER TABLE measurements_1h FORCE ROW LEVEL SECURITY;
-
--- ---- 5. FORCE: áp cả với owner (bảo vệ chiều sâu nếu ai kết nối bằng iotcms) ----
+-- ---- 4. FORCE: áp cả với owner (bảo vệ chiều sâu nếu ai kết nối bằng iotcms) ----
 ALTER TABLE tenants       FORCE ROW LEVEL SECURITY;
 ALTER TABLE users         FORCE ROW LEVEL SECURITY;
 ALTER TABLE devices       FORCE ROW LEVEL SECURITY;

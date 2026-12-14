@@ -26,25 +26,6 @@ SELECT add_compression_policy('measurements', INTERVAL '7 days');
 -- Retention raw 90 ngày
 SELECT add_retention_policy('measurements', INTERVAL '90 days');
 
--- Continuous aggregate 1h: bucket dài hạn
-CREATE MATERIALIZED VIEW measurements_1h
-WITH (timescaledb.continuous) AS
-SELECT
-    tenant_id,
-    device_id,
-    metric_key,
-    time_bucket('1 hour', ts) AS bucket,
-    avg(value)  AS avg_value,
-    min(value)  AS min_value,
-    max(value)  AS max_value,
-    count(*)    AS n
-FROM measurements
-GROUP BY tenant_id, device_id, metric_key, bucket;
-
-SELECT add_continuous_aggregate_policy('measurements_1h',
-    start_offset      => INTERVAL '3 days',
-    end_offset        => INTERVAL '1 day',
-    schedule_interval => INTERVAL '1 hour');
-
--- Aggregate giữ 1 năm
-SELECT add_retention_policy('measurements_1h', INTERVAL '365 days');
+-- Continuous aggregate measurements_1h tạo ở migration 0004: TimescaleDB không cho
+-- CREATE MATERIALIZED VIEW ... WITH DATA trong transaction block, mà golang-migrate
+-- chạy mỗi file trong 1 transaction. xem 0004_cagg.up.sql.

@@ -20,6 +20,10 @@
 - CI `ci.yml`: `go-version-file: api/go.mod` (trước đây lệch 1.22 vs go.mod 1.26);
   thêm env `TEST_DATABASE_URL` để integration test chạy thẳng trên service container
   TimescaleDB.
+- Migrations: tách continuous aggregate `measurements_1h` + policy + RLS view sang
+  `0004_cagg` (0002 trước đây fail trên CI: TimescaleDB không cho
+  `CREATE MATERIALIZED VIEW ... WITH DATA` trong transaction block của golang-migrate).
+  SPEC §6 ghi nhận.
 
 ### Added
 - Phase 1 API (`api/`):
