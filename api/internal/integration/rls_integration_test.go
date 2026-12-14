@@ -742,3 +742,105 @@ func TestMqttIngestAlertEngine(t *testing.T) {
 		}
 	})
 }
+
+// TestAckAlertEvent (SPEC §7 ack): fire alert qua webhook → PATCH
+// /api/v1/alerts/{id} bằng JWT admin → assert acknowledged_by/acknowledged_at
+// trong alert_events. Kèm 2 nhánh phủ: event tenant khác → 404 (RLS),
+// không token → 401.
+func TestAckAlertEvent(t *testing.T) {
+	appDB, ownerDB := startTimescale(t)
+	base := "ack-" + strings.ToLower(uuid.NewString()[:8])
+	s := seedTenant(t, ownerDB, base)
+	srv := newTestServer(t, appDB, ownerDB)
+
+	ruleID := seedAlertRule(t, ownerDB, s, "temp", ">", 40, "critical", 0)
+
+	// fire event thật qua webhook ingest
+	topic := fmt.Sprintf("tenants/%d/devices/%d/telemetry", s.TenantID, s.DeviceID)
+	body := fmt.Sprintf(`{"topic":%q,"payload":%q}`, topic, `{"metric_key":"temp","value":99}`)
+	req := httptest.NewRequest(http.MethodPost, "/internal/mqtt-ingest", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("ingest status = %d, want 200 (body %s)", w.Code, w.Body.String())
+	}
+	var eventID int64
+	if err := ownerDB.QueryRowContext(context.Background(),
+		`SELECT id FROM alert_events WHERE rule_id = $1 AND device_id = $2 AND value = 99`,
+		ruleID, s.DeviceID).Scan(&eventID); err != nil {
+		t.Fatalf("alert event missing: %v", err)
+	}
+
+	// JWT admin cho user đã seed (seedTenant tạo user role 'admin')
+	jwtTok, err := auth.SignJWT([]byte("integration-test-secret!!"), auth.Claims{
+		Sub:      s.UserID,
+		TenantID: s.TenantID,
+		Role:     "admin",
+	}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// PATCH ack
+	patchBody := strings.NewReader(`{}`)
+	req = httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/api/v1/alerts/%d", eventID), patchBody)
+	req.Header.Set("Authorization", "Bearer "+jwtTok)
+	w = httptest.NewRecorder()
+	srv.Routes().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("ack status = %d, want 200 (body %s)", w.Code, w.Body.String())
+	}
+
+	// assert row trong Postgres: acknowledged_by = user id, acknowledged_at NOT NULL
+	var (
+		ackedBy int64
+		ackedAt sql.NullTime
+	)
+	if err := ownerDB.QueryRowContext(context.Background(),
+		`SELECT acknowledged_by, acknowledged_at FROM alert_events WHERE id = $1`,
+		eventID).Scan(&ackedBy, &ackedAt); err != nil {
+		t.Fatal(err)
+	}
+	if ackedBy != s.UserID {
+		t.Fatalf("acknowledged_by = %d, want %d", ackedBy, s.UserID)
+	}
+	if !ackedAt.Valid {
+		t.Fatal("acknowledged_at IS NULL, want NOT NULL")
+	}
+
+	// ack idempotent — lần 2 vẫn 200
+	req = httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/api/v1/alerts/%d", eventID), strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+jwtTok)
+	w = httptest.NewRecorder()
+	srv.Routes().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("re-ack status = %d, want 200 (body %s)", w.Code, w.Body.String())
+	}
+
+	// event của tenant khác -> 404 (RLS không thấy)
+	other := seedTenant(t, ownerDB, base+"-other")
+	otherTok, err := auth.SignJWT([]byte("integration-test-secret!!"), auth.Claims{
+		Sub:      other.UserID,
+		TenantID: other.TenantID,
+		Role:     "admin",
+	}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/api/v1/alerts/%d", eventID), strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+otherTok)
+	w = httptest.NewRecorder()
+	srv.Routes().ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("cross-tenant ack status = %d, want 404", w.Code)
+	}
+
+	// không token -> 401
+	req = httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/api/v1/alerts/%d", eventID), strings.NewReader(`{}`))
+	w = httptest.NewRecorder()
+	srv.Routes().ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("no-token ack status = %d, want 401", w.Code)
+	}
+}

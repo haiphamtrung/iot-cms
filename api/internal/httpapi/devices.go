@@ -45,8 +45,12 @@ func (s *Server) Routes() http.Handler {
 	// Telemetry query
 	mux.HandleFunc("GET /api/v1/devices/{id}/measurements", s.authed(s.listMeasurements))
 
+	// Alerts (SPEC §7): ack alert event
+	mux.HandleFunc("PATCH /api/v1/alerts/{id}", s.adminOnly(s.handleAckAlert))
+
 	// Internal: EMQX callbacks (SPEC §5) — không JWT, chỉ nằm trong compose network
 	mux.HandleFunc("POST /internal/mqtt-auth", s.handleMqttAuth)
+
 	mux.HandleFunc("POST /internal/mqtt-acl", s.handleMqttACL)
 	mux.HandleFunc("POST /internal/mqtt-ingest", s.handleMqttIngest)
 	return mux
