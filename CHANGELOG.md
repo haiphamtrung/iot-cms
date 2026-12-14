@@ -3,6 +3,11 @@
 ## [Unreleased]
 
 ### Fixed
+- Migration 0004: TimescaleDB từ chối `CREATE MATERIALIZED VIEW` trên hypertable
+  đã enable RLS ("cannot create continuous aggregate on hypertable with row
+  security") — 0002 đã gắn RLS cho measurements nên 0004 giờ tạm
+  `DISABLE ROW LEVEL SECURITY` trước khi tạo CAggregate rồi `ENABLE` lại ngay
+  sau (CI fail lần 8).
 - Integration test với `TEST_DATABASE_URL` (CI service container): setup chung
   một lần cho cả package (`sync.Once`) — trước đây mỗi test tự migrate lại trên
   cùng DB nên fail `relation "tenants" already exists`; 0004 chạy từng statement
