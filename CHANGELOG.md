@@ -20,6 +20,9 @@
     không bắt buộc). Test `internal/config` (defaults/overrides/invalid).
     `.env.example` + `deploy/docker-compose.yml` (service api) bổ sung
     `JWT_TTL` (mặc định 24h) và `MQTT_URL` (mặc định `tcp://emqx:1883`).
+    Test `TestEnvExampleMatchesConfigFromEnv` + `TestEnvExampleNoDuplicateKeys`
+    chốt contract: mọi env `config.FromEnv` đọc phải có trong `.env.example`
+    (trừ exempt có default), không key mồ côi, không trùng key.
 
 ### Fixed
 - **EMQX bridge không gửi query string** (root cause 401, debug run
