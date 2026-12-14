@@ -31,17 +31,20 @@ func (s *Server) handleMqttAuth(w http.ResponseWriter, r *http.Request) {
 	}
 	// Tra device_tokens KHÔNG theo tenant ctx — query ownerDB trực tiếp,
 	// kiểm tra cả device id + tenant id khớp username.
+	// device_tokens FORCE RLS: phải set tenant GUC cho owner trước khi query.
 	var exists bool
-	err = s.ownerDB.QueryRowContext(r.Context(),
-		`SELECT EXISTS(
-			SELECT 1
-			FROM device_tokens dt
-			JOIN devices d ON d.id = dt.device_id
-			WHERE dt.token_hash = $1
-			  AND dt.revoked_at IS NULL
-			  AND d.id = $2
-			  AND d.tenant_id = $3
-		)`, auth.HashToken(req.Password), deviceID, tenantID).Scan(&exists)
+	err = withTenant(r.Context(), s.ownerDB, tenantID, func(q queryer) error {
+		return q.QueryRowContext(r.Context(),
+			`SELECT EXISTS(
+				SELECT 1
+				FROM device_tokens dt
+				JOIN devices d ON d.id = dt.device_id
+				WHERE dt.token_hash = $1
+				  AND dt.revoked_at IS NULL
+				  AND d.id = $2
+				  AND d.tenant_id = $3
+			)`, auth.HashToken(req.Password), deviceID, tenantID).Scan(&exists)
+	})
 	if err != nil {
 		log.Printf("mqtt-auth: db error: %v", err)
 		deny(w, "internal error") // fail-closed
