@@ -3,6 +3,11 @@
 ## [Unreleased]
 
 ### Fixed
+- Integration test seed: `insertMeasurement` thiếu cột `ts` (not-null, CI fail lần
+  12); `seedTenant` INSERT thẳng gây `duplicate key "tenants_name_key"` khi các
+  test dùng chung một DB (setup `sync.Once`) — chuyển sang `ON CONFLICT ... DO
+  UPDATE/NOTHING RETURNING id` cho tenants/devices/device_tokens/users
+  (unique của users là `email` toàn cục).
 - Migration 0004: Postgres không cho `CREATE POLICY`/`ENABLE ROW LEVEL SECURITY` trên
   continuous aggregate (view — lỗi `"measurements_1h" is not a table`, CI fail lần
   11). Bỏ policy riêng cho view; cách ly theo tenant của view đạt được nhờ policy

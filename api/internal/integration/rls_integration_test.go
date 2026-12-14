@@ -255,26 +255,32 @@ type seed struct {
 func seedTenant(t *testing.T, ownerDB *sql.DB, name string) seed {
 	t.Helper()
 	ctx := context.Background()
+	// DB dùng chung giữa các test (sync.Once) nên phải idempotent:
+	// ON CONFLICT trả về row hiện có, không INSERT trùng unique key.
 	var s seed
 	if err := ownerDB.QueryRowContext(ctx,
-		`INSERT INTO tenants (name) VALUES ($1) RETURNING id`, name).Scan(&s.TenantID); err != nil {
+		`INSERT INTO tenants (name) VALUES ($1) ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id`,
+		name).Scan(&s.TenantID); err != nil {
 		t.Fatal(err)
 	}
 	if err := ownerDB.QueryRowContext(ctx,
-		`INSERT INTO devices (tenant_id, name) VALUES ($1, $2) RETURNING id`,
+		`INSERT INTO devices (tenant_id, name) VALUES ($1, $2)
+		 ON CONFLICT (tenant_id, name) DO UPDATE SET name = EXCLUDED.name RETURNING id`,
 		s.TenantID, "dev-1").Scan(&s.DeviceID); err != nil {
 		t.Fatal(err)
 	}
 	s.Token = "tok-" + name
 	if _, err := ownerDB.ExecContext(ctx,
-		`INSERT INTO device_tokens (device_id, tenant_id, token_hash) VALUES ($1, $2, $3)`,
+		`INSERT INTO device_tokens (device_id, tenant_id, token_hash) VALUES ($1, $2, $3)
+		 ON CONFLICT (token_hash) DO NOTHING`,
 		s.DeviceID, s.TenantID, auth.HashToken(s.Token)); err != nil {
 		t.Fatal(err)
 	}
 	s.Email = name + "@example.com"
 	s.Pass = "pw-" + name
 	if err := ownerDB.QueryRowContext(ctx,
-		`INSERT INTO users (tenant_id, email, password_hash, role) VALUES ($1, $2, $3, 'admin') RETURNING id`,
+		`INSERT INTO users (tenant_id, email, password_hash, role) VALUES ($1, $2, $3, 'admin')
+		 ON CONFLICT (email) DO UPDATE SET tenant_id = EXCLUDED.tenant_id, email = EXCLUDED.email RETURNING id`,
 		s.TenantID, s.Email, auth.HashToken(s.Pass)).Scan(&s.UserID); err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +290,7 @@ func seedTenant(t *testing.T, ownerDB *sql.DB, name string) seed {
 func insertMeasurement(t *testing.T, ownerDB *sql.DB, s seed, key string, v float64) {
 	t.Helper()
 	if _, err := ownerDB.ExecContext(context.Background(),
-		`INSERT INTO measurements (tenant_id, device_id, metric_key, value) VALUES ($1, $2, $3, $4)`,
+		`INSERT INTO measurements (tenant_id, device_id, metric_key, value, ts) VALUES ($1, $2, $3, $4, now())`,
 		s.TenantID, s.DeviceID, key, v); err != nil {
 		t.Fatal(err)
 	}
