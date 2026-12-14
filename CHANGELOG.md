@@ -3,6 +3,16 @@
 ## [Unreleased]
 
 ### Added
+- api: unit test `internal/httpapi/devices_test.go` — middleware CRUD devices (SPEC §5): 6 route không token/token hỏng → 401; 4 write route role viewer → 403 (chặn trước khi chạm DB).
+- api: integration `TestDeviceCRUDEndToEnd` — full round-trip SPEC §5 Devices: create 201 (token chỉ trả 1 lần, DB lưu hash), get/list cô lập tenant (không leak device tenant khác), patch đổi tên, rotate-token (hash cũ revoked, hash mới active), delete 204 + device_tokens cascade, cross-tenant get/patch → 404.
+
+### Fixed
+- api: `listDevices` query `devices` trực tiếp bằng appDB không SET tenant ctx
+  → RLS fail-closed (0 rows) hoặc leak rows tenant khác nếu ctx sót từ pooled
+  connection. Giờ đi qua `withTenant` (SPEC §3), cùng pattern `listMeasurements`.
+- api: `createDevice` insert `device_tokens` chạy riêng ngoài transaction →
+  policy WITH CHECK fail-closed (500 token save failed) và nguy cơ device
+  orphan. Gộp device + token insert vào cùng 1 `withTenant` transaction.
 - Rà soát verify Phase 1: bịt 3 khoảng lệch SPEC↔code:
   - Route `GET /api/v1/devices/{id}/aggregate` (SPEC §5 + openapi.yaml đã khai
     báo nhưng thiếu): query continuous aggregate `measurements_1h` qua tenant

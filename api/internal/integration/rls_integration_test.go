@@ -1204,3 +1204,178 @@ func TestMeasurementsWindow90(t *testing.T) {
 		t.Fatalf("valid window status = %d, want 200 (body %s)", w.Code, w.Body.String())
 	}
 }
+
+// deviceAPITest helpers: gọi CRUD devices qua JWT admin của tenant (SPEC §5).
+func jwtFor(t *testing.T, tenantID int64, role string) string {
+	t.Helper()
+	tok, err := auth.SignJWT([]byte("integration-test-secret!!"), auth.Claims{Sub: 1, TenantID: tenantID, Role: role}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+// deviceReq gọi 1 request lên srv với Bearer token, trả recorder.
+func deviceReq(t *testing.T, srv *httpapi.Server, method, url, body, token string) *httptest.ResponseRecorder {
+	t.Helper()
+	var req *http.Request
+	if body != "" {
+		req = httptest.NewRequest(method, url, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+	} else {
+		req = httptest.NewRequest(method, url, nil)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(w, req)
+	return w
+}
+
+// TestDeviceCRUDEndToEnd: SPEC §5 Devices — create/get/list/patch/delete/
+// rotate-token full round-trip, cô lập tenant, token chỉ trả 1 lần.
+func TestDeviceCRUDEndToEnd(t *testing.T) {
+	appDB, ownerDB := startTimescale(t)
+	base := "devcrude-" + strings.ToLower(uuid.NewString()[:8])
+	s := seedTenant(t, ownerDB, base) // có sẵn dev-1 + 1 device token
+	srv := newTestServer(t, appDB, ownerDB)
+	adminTok := jwtFor(t, s.TenantID, "admin")
+	other := seedTenant(t, ownerDB, base+"-other")
+	otherTok := jwtFor(t, other.TenantID, "admin")
+
+	// 1. POST /devices → 201 {id, name, token}; token chỉ trả đúng 1 lần.
+	w := deviceReq(t, srv, http.MethodPost, "/api/v1/devices", `{"name":"dev-2"}`, adminTok)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, want 201 (body %s)", w.Code, w.Body.String())
+	}
+	var created struct {
+		ID    int64  `json:"id"`
+		Name  string `json:"name"`
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode create: %v", err)
+	}
+	if created.Name != "dev-2" || created.Token == "" || created.ID == 0 {
+		t.Fatalf("create response %+v", created)
+	}
+	// token plaintext PHẢI nằm dưới dạng hash trong device_tokens.
+	var tokOK bool
+	if err := ownerDB.QueryRowContext(rContext(),
+		`SELECT EXISTS(SELECT 1 FROM device_tokens WHERE device_id = $1 AND revoked_at IS NULL)`,
+		created.ID).Scan(&tokOK); err != nil {
+		t.Fatal(err)
+	}
+	if !tokOK {
+		t.Fatal("device token row not saved on create")
+	}
+	var hash string
+	_ = ownerDB.QueryRowContext(rContext(),
+		`SELECT token_hash FROM device_tokens WHERE device_id = $1 AND revoked_at IS NULL`,
+		created.ID).Scan(&hash)
+	if hash == created.Token {
+		t.Fatal("token stored in plaintext — phải lưu hash (SPEC §4)")
+	}
+
+	// 2. GET /devices/:id — tenant thấy device của mình.
+	w = deviceReq(t, srv, http.MethodGet, fmt.Sprintf("/api/v1/devices/%d", created.ID), "", adminTok)
+	if w.Code != http.StatusOK {
+		t.Fatalf("get status = %d, want 200 (body %s)", w.Code, w.Body.String())
+	}
+	// Tenant khác → 404 (RLS không thấy).
+	if w := deviceReq(t, srv, http.MethodGet, fmt.Sprintf("/api/v1/devices/%d", created.ID), "", otherTok); w.Code != http.StatusNotFound {
+		t.Fatalf("cross-tenant get status = %d, want 404", w.Code)
+	}
+
+	// 3. GET /devices — list chỉ chứa devices tenant hiện tại (dev-1 + dev-2),
+	// không leak device của tenant khác.
+	w = deviceReq(t, srv, http.MethodGet, "/api/v1/devices?limit=10", "", adminTok)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list status = %d, want 200 (body %s)", w.Code, w.Body.String())
+	}
+	var list []struct {
+		ID   int64  `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	names := map[string]bool{}
+	for _, d := range list {
+		names[d.Name] = true
+		if d.ID == other.DeviceID {
+			t.Fatalf("list leaked device id %d of other tenant", other.DeviceID)
+		}
+	}
+	if !names["dev-1"] || !names["dev-2"] {
+		t.Fatalf("list names %v miss dev-1/dev-2", list)
+	}
+
+	// 4. PATCH /devices/:id — đổi tên.
+	w = deviceReq(t, srv, http.MethodPatch, fmt.Sprintf("/api/v1/devices/%d", created.ID), `{"name":"dev-2-renamed"}`, adminTok)
+	if w.Code != http.StatusOK {
+		t.Fatalf("patch status = %d, want 200 (body %s)", w.Code, w.Body.String())
+	}
+	// Tenant khác patch device không thuộc mình → 404.
+	if w := deviceReq(t, srv, http.MethodPatch, fmt.Sprintf("/api/v1/devices/%d", created.ID), `{"name":"hack"}`, otherTok); w.Code != http.StatusNotFound {
+		t.Fatalf("cross-tenant patch status = %d, want 404", w.Code)
+	}
+	w = deviceReq(t, srv, http.MethodGet, fmt.Sprintf("/api/v1/devices/%d", created.ID), "", adminTok)
+	var got struct {
+		Name string `json:"name"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &got)
+	if got.Name != "dev-2-renamed" {
+		t.Fatalf("name after patch = %q", got.Name)
+	}
+
+	// 5. POST /devices/:id/rotate-token → 200 {token} mới, hash cũ revoked.
+	var oldHash string
+	_ = ownerDB.QueryRowContext(rContext(),
+		`SELECT token_hash FROM device_tokens WHERE device_id = $1 AND revoked_at IS NULL`,
+		created.ID).Scan(&oldHash)
+	w = deviceReq(t, srv, http.MethodPost, fmt.Sprintf("/api/v1/devices/%d/rotate-token", created.ID), "", adminTok)
+	if w.Code != http.StatusOK {
+		t.Fatalf("rotate status = %d, want 200 (body %s)", w.Code, w.Body.String())
+	}
+	var rotated struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &rotated); err != nil || rotated.Token == "" {
+		t.Fatalf("rotate body %q err %v", w.Body.String(), err)
+	}
+	if rotated.Token == created.Token {
+		t.Fatal("rotate returned same token")
+	}
+	// hash cũ phải revoked, hash mới active và khác plaintext token.
+	// (Lệnh FILTER đặt SAU aggregate trong cùng 1 SELECT — trước đây
+	// WHERE đứng trước FROM là syntax lỗi, QueryRow trả err không bắt)
+	var revoked, active int
+	_ = ownerDB.QueryRowContext(rContext(),
+		`SELECT count(*) FILTER (WHERE token_hash = $1 AND revoked_at IS NOT NULL),
+		        count(*) FILTER (WHERE revoked_at IS NULL)
+		 FROM device_tokens WHERE device_id = $2`, oldHash, created.ID).Scan(&revoked, &active)
+	if revoked != 1 {
+		t.Fatalf("old hash revoked rows = %d, want 1", revoked)
+	}
+	if active != 1 {
+		t.Fatalf("active hash rows = %d, want 1", active)
+	}
+
+	// 6. DELETE /devices/:id → 204, device biến mất, token cascade.
+	if w := deviceReq(t, srv, http.MethodDelete, fmt.Sprintf("/api/v1/devices/%d", created.ID), "", adminTok); w.Code != http.StatusNoContent {
+		t.Fatalf("delete status = %d, want 204 (body %s)", w.Code, w.Body.String())
+	}
+	if w := deviceReq(t, srv, http.MethodGet, fmt.Sprintf("/api/v1/devices/%d", created.ID), "", adminTok); w.Code != http.StatusNotFound {
+		t.Fatalf("get after delete status = %d, want 404", w.Code)
+	}
+	var tokensLeft int
+	_ = ownerDB.QueryRowContext(rContext(),
+		`SELECT count(*) FROM device_tokens WHERE device_id = $1`, created.ID).Scan(&tokensLeft)
+	if tokensLeft != 0 {
+		t.Fatalf("device_tokens not cascaded: %d rows left", tokensLeft)
+	}
+	// delete id không tồn tại → 404.
+	if w := deviceReq(t, srv, http.MethodDelete, "/api/v1/devices/99999999", "", adminTok); w.Code != http.StatusNotFound {
+		t.Fatalf("delete missing status = %d, want 404", w.Code)
+	}
+}

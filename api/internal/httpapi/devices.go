@@ -108,24 +108,34 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	rows, err := s.appDB.QueryContext(r.Context(),
-		`SELECT id, name, created_at FROM devices ORDER BY id LIMIT $1 OFFSET $2`, limit, offset)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "db error")
-		return
-	}
-	defer rows.Close()
+	// Query PHẢI đi qua transaction có tenant ctx (SPEC §3): devices có policy
+	// USING/WITH CHECK — query trực tiếp appDB không SET app.tenant_id sẽ fail-closed
+	// (0 rows); app.tenant_id còn sót từ connection pooled trước cũng leak rows
+	// tenant khác. Cùng lý do với listMeasurements bên dưới.
 	type dev struct {
 		ID        int64     `json:"id"`
 		Name      string    `json:"name"`
 		CreatedAt time.Time `json:"created_at"`
 	}
 	out := []dev{}
-	for rows.Next() {
-		var d dev
-		if err := rows.Scan(&d.ID, &d.Name, &d.CreatedAt); err == nil {
-			out = append(out, d)
+	err := withTenant(r.Context(), s.appDB, claimsFrom(r).TenantID, func(q queryer) error {
+		rows, err := q.QueryContext(r.Context(),
+			`SELECT id, name, created_at FROM devices ORDER BY id LIMIT $1 OFFSET $2`, limit, offset)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var d dev
+			if err := rows.Scan(&d.ID, &d.Name, &d.CreatedAt); err == nil {
+				out = append(out, d)
+			}
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "db error")
+		return
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -146,17 +156,20 @@ func (s *Server) createDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	var id int64
 	var createdAt time.Time
+	// Device insert + token insert PHẢI cùng 1 transaction có tenant ctx:
+	// insertDeviceToken chạy riêng appDB sẽ không SET app.tenant_id → policy
+	// device_tokens WITH CHECK fail-closed (500), và device orphan nếu token
+	// lỗi. Lỗi SQL nào (trùng name, v.v.) → 409 theo SPEC.
 	err = withTenant(r.Context(), s.appDB, claims.TenantID, func(q queryer) error {
-		return q.QueryRowContext(r.Context(),
+		if err := q.QueryRowContext(r.Context(),
 			`INSERT INTO devices (tenant_id, name) VALUES ($1, $2) RETURNING id, created_at`,
-			claims.TenantID, req.Name).Scan(&id, &createdAt)
+			claims.TenantID, req.Name).Scan(&id, &createdAt); err != nil {
+			return err
+		}
+		return insertDeviceToken(r.Context(), q, claims.TenantID, id, token)
 	})
 	if err != nil {
 		writeError(w, http.StatusConflict, "device create failed (name conflict?)")
-		return
-	}
-	if err := insertDeviceToken(r.Context(), s.appDB, claims.TenantID, id, token); err != nil {
-		writeError(w, http.StatusInternalServerError, "token save failed")
 		return
 	}
 	// token plaintext chỉ trả đúng 1 lần (SPEC §4)
