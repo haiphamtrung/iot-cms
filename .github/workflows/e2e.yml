@@ -22,15 +22,6 @@ jobs:
           JWT_SECRET: e2e-jwt-secret
           INGEST_SHARED_SECRET: changeme-ingest
         run: |
-          # compose interpolate ${VAR} từ .env trong working directory, không
-          # tự thấy env của step khi interpolate (chỉ khi export) — tạo .env.
-          cat > .env <<ENVF
-          POSTGRES_USER=${POSTGRES_USER}
-          POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
-          APP_DB_PASSWORD=${APP_DB_PASSWORD}
-          JWT_SECRET=${JWT_SECRET}
-          INGEST_SHARED_SECRET=${INGEST_SHARED_SECRET}
-          ENVF
           # Không up service `migrate`: golang-migrate chạy mỗi file trong 1
           # transaction block → migration 0004 fail "CREATE MATERIALIZED VIEW
           # ... WITH DATA cannot run inside a transaction block" (integration
@@ -141,7 +132,21 @@ jobs:
 
       - name: compose up api + emqx (sau khi có schema)
         working-directory: deploy
+        env:
+          APP_DB_PASSWORD: appsecret
+          JWT_SECRET: e2e-jwt-secret
+          INGEST_SHARED_SECRET: changeme-ingest
         run: |
+          # Interpolate ${VAR} compose đọc từ deploy/.env (mất sau step trước?
+          # không — nhưng env step không được compose interpolate; ghi lại .env
+          # cho chắc, idempotent).
+          cat > .env <<ENVF
+          POSTGRES_USER=iotcms
+          POSTGRES_PASSWORD=iotcms
+          APP_DB_PASSWORD=${APP_DB_PASSWORD}
+          JWT_SECRET=${JWT_SECRET}
+          INGEST_SHARED_SECRET=${INGEST_SHARED_SECRET}
+          ENVF
           docker compose up -d --wait --wait-timeout 240 api emqx || {
             echo '--- compose up failed, dump api logs ---'
             docker compose logs api | tail -40
