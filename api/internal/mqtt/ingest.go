@@ -66,8 +66,10 @@ func Ingest(ctx context.Context, database *sql.DB, tenantID int64, ms []Measurem
 		return nil
 	}
 	return db.InTx(ctx, database, tenantID, func(tx *sql.Tx) error {
+		// ts = now(): hypertable không có DEFAULT cho cột thời gian phân vùng;
+		// webhook không mang timestamp tin cậy được nên lấy giờ server.
 		stmt, err := tx.PrepareContext(ctx,
-			`INSERT INTO measurements (tenant_id, device_id, metric_key, value) VALUES ($1, $2, $3, $4)`)
+			`INSERT INTO measurements (tenant_id, device_id, metric_key, value, ts) VALUES ($1, $2, $3, $4, now())`)
 		if err != nil {
 			return err
 		}

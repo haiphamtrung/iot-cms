@@ -12,6 +12,9 @@
 - `deploy/emqx/emqx.conf`: rule engine data bridge match
   `tenants/+/devices/+/telemetry` → HTTP POST về API. Compose + `.env.example`
   thêm `INGEST_SHARED_SECRET`.
+- `mqtt.Ingest` INSERT thiếu cột `ts` (hypertable không có DEFAULT → CI fail
+  lần 1 wiring: "NULL value in column ts violates not-null constraint").
+  Giờ ghi `ts = now()` (giờ server — webhook không mang timestamp tin cậy).
 - Tests: unit `TestHandleMqttIngestSecret` (secret bắt buộc/sai/tắt) +
   integration `TestMqttIngestEndToEnd` (webhook → assert row trong measurements
   qua tenant ctx; forged device id → 404; cross-tenant device id → 404).
