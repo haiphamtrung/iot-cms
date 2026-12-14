@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: compose up (timescale + migrate + api + emqx)
+      - name: compose up (timescale)
         working-directory: deploy
         env:
           POSTGRES_USER: iotcms
@@ -22,6 +22,16 @@ jobs:
           JWT_SECRET: e2e-jwt-secret
           INGEST_SHARED_SECRET: changeme-ingest
         run: |
+          # compose interpolate ${VAR} đọc từ file .env ở project directory.
+          # KHÔNG được dùng heredoc có thụt lề: nội dung heredoc giữ nguyên
+          # khoảng trắng đầu dòng -> mỗi dòng .env thành "          KEY=value"
+          # -> compose parse ra biến rỗng (bài học run 49251059425).
+          printf '%s\n' \
+            "POSTGRES_USER=${POSTGRES_USER}" \
+            "POSTGRES_PASSWORD=${POSTGRES_PASSWORD}" \
+            "APP_DB_PASSWORD=${APP_DB_PASSWORD}" \
+            "JWT_SECRET=${JWT_SECRET}" \
+            "INGEST_SHARED_SECRET=${INGEST_SHARED_SECRET}" > .env
           # Không up service `migrate`: golang-migrate chạy mỗi file trong 1
           # transaction block → migration 0004 fail "CREATE MATERIALIZED VIEW
           # ... WITH DATA cannot run inside a transaction block" (integration
@@ -137,16 +147,8 @@ jobs:
           JWT_SECRET: e2e-jwt-secret
           INGEST_SHARED_SECRET: changeme-ingest
         run: |
-          # Interpolate ${VAR} compose đọc từ deploy/.env (mất sau step trước?
-          # không — nhưng env step không được compose interpolate; ghi lại .env
-          # cho chắc, idempotent).
-          cat > .env <<ENVF
-          POSTGRES_USER=iotcms
-          POSTGRES_PASSWORD=iotcms
-          APP_DB_PASSWORD=${APP_DB_PASSWORD}
-          JWT_SECRET=${JWT_SECRET}
-          INGEST_SHARED_SECRET=${INGEST_SHARED_SECRET}
-          ENVF
+          # .env đã ghi từ step đầu; chỉ cần up (printf không thụt lề như
+          # heredoc từng làm).
           docker compose up -d --wait --wait-timeout 240 api emqx || {
             echo '--- compose up failed, dump api logs ---'
             docker compose logs api | tail -40
