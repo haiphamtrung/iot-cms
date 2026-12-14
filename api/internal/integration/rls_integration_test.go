@@ -296,11 +296,14 @@ func insertMeasurement(t *testing.T, ownerDB *sql.DB, s seed, key string, v floa
 	}
 }
 
-func countMeasurements(t *testing.T, appDB *sql.DB, tenantID int64) int {
+func countMeasurements(t *testing.T, appDB *sql.DB, tenantID int64, metricKey string) int {
 	t.Helper()
 	var n int
 	err := db.InTx(context.Background(), appDB, tenantID, func(tx *sql.Tx) error {
-		return tx.QueryRowContext(context.Background(), `SELECT count(*) FROM measurements`).Scan(&n)
+		// Lọc theo metric_key để count của test này không phụ thuộc rows
+		// các test khác chèn cùng tenant trên DB dùng chung.
+		return tx.QueryRowContext(context.Background(),
+			`SELECT count(*) FROM measurements WHERE metric_key = $1`, metricKey).Scan(&n)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -313,14 +316,14 @@ func TestRLSReadIsolation(t *testing.T) {
 	appDB, ownerDB := startTimescale(t)
 	a := seedTenant(t, ownerDB, "tenantA")
 	b := seedTenant(t, ownerDB, "tenantB")
-	insertMeasurement(t, ownerDB, a, "temp", 20)
-	insertMeasurement(t, ownerDB, a, "temp", 21)
-	insertMeasurement(t, ownerDB, b, "temp", 30)
+	insertMeasurement(t, ownerDB, a, "iso", 20)
+	insertMeasurement(t, ownerDB, a, "iso", 21)
+	insertMeasurement(t, ownerDB, b, "iso", 30)
 
-	if got := countMeasurements(t, appDB, a.TenantID); got != 2 {
+	if got := countMeasurements(t, appDB, a.TenantID, "iso"); got != 2 {
 		t.Fatalf("tenant A sees %d measurements, want 2", got)
 	}
-	if got := countMeasurements(t, appDB, b.TenantID); got != 1 {
+	if got := countMeasurements(t, appDB, b.TenantID, "iso"); got != 1 {
 		t.Fatalf("tenant B sees %d measurements, want 1", got)
 	}
 }
@@ -351,7 +354,7 @@ func TestRLSMeasurementsPrivileges(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected DELETE on measurements rejected (no privilege)")
 	}
-	if got := countMeasurements(t, ownerDB, a.TenantID); got != 1 {
+	if got := countMeasurements(t, ownerDB, a.TenantID, "temp"); got != 1 {
 		t.Fatalf("tenant A has %d rows, want 1", got)
 	}
 }
@@ -362,10 +365,11 @@ func TestRLSFailClosedWithoutTenantCtx(t *testing.T) {
 	a := seedTenant(t, ownerDB, "tenantA")
 	insertMeasurement(t, ownerDB, a, "temp", 20)
 
-	// Query trực tiếp KHÔNG qua InTx (không SET tenant).
+	// Query trực tiếp KHÔNG qua InTx (không SET tenant) nhưng có filter
+	// theo tenant_id — nếu RLS không fail-closed thì vẫn thấy row tenant A.
 	var n int
 	if err := appDB.QueryRowContext(context.Background(),
-		`SELECT count(*) FROM measurements`).Scan(&n); err != nil {
+		`SELECT count(*) FROM measurements WHERE tenant_id = $1`, a.TenantID).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 0 {
@@ -391,23 +395,31 @@ func TestRLSContinuousAggregateIsolation(t *testing.T) {
 	}
 	// Refresh manual để có bucket.
 	if _, err := ownerDB.ExecContext(context.Background(),
-		`CALL refresh_continuous_aggregate('measurements_1h', $1, $2)`,
+		`CALL refresh_continuous_aggregate('measurements_1h', $1::timestamptz, $2::timestamptz)`,
 		now.Add(-2*time.Hour), now.Add(2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	var nA, nB int
-	if err := db.InTx(context.Background(), appDB, a.TenantID, func(tx *sql.Tx) error {
-		return tx.QueryRowContext(context.Background(), `SELECT count(*) FROM measurements_1h`).Scan(&nA)
-	}); err != nil {
-		t.Fatal(err)
+	// Mỗi tenant có 1 device riêng ⇒ 1 bucket/device. Query view qua InTx
+	// phải chỉ thấy bucket của chính tenant đó (RLS áp lên query khi view
+	// đọc measurements — SPEC §3). Không so nA == nB: DB dùng chung có thể
+	// tích luỹ thêm tenant/bucket từ lần chạy trước trên cùng service container.
+	countAggFor := func(tenantID int64, devices ...int64) int {
+		var n int
+		if err := db.InTx(context.Background(), appDB, tenantID, func(tx *sql.Tx) error {
+			return tx.QueryRowContext(context.Background(),
+				`SELECT count(*) FROM measurements_1h WHERE device_id = ANY($1)`,
+				devices).Scan(&n)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return n
 	}
-	if err := db.InTx(context.Background(), appDB, b.TenantID, func(tx *sql.Tx) error {
-		return tx.QueryRowContext(context.Background(), `SELECT count(*) FROM measurements_1h`).Scan(&nB)
-	}); err != nil {
-		t.Fatal(err)
+	// tenant A chỉ được thấy bucket của device A (không phải device B).
+	if nA := countAggFor(a.TenantID, a.DeviceID, b.DeviceID); nA != 1 {
+		t.Fatalf("agg isolation tenant A: thấy %d bucket (device A+B), want 1 (chỉ device A)", nA)
 	}
-	if nA == 0 || nA != nB {
-		t.Fatalf("agg isolation: A=%d B=%d (mỗi tenant nên thấy đúng bucket của mình)", nA, nB)
+	if nB := countAggFor(b.TenantID, a.DeviceID, b.DeviceID); nB != 1 {
+		t.Fatalf("agg isolation tenant B: thấy %d bucket (device A+B), want 1 (chỉ device B)", nB)
 	}
 }
 

@@ -3,6 +3,13 @@
 ## [Unreleased]
 
 ### Fixed
+- Integration test không độc lập với dữ liệu tích luỹ trên DB dùng chung (CI fail
+  lần 13): `countMeasurements` giờ lọc theo `metric_key` (TestRLSReadIsolation dùng
+  key riêng `iso`); TestRLSFailClosedWithoutTenantCtx query có filter
+  `WHERE tenant_id = $1` (fail-closed vẫn trả 0 khi chưa set ctx);
+  TestRLSContinuousAggregateIsolation đếm bucket theo từng device thay vì so
+  `nA == nB`, và `CALL refresh_continuous_aggregate` cast `$1::timestamptz`
+  (Postgres không suy ra type parameter của procedure — lỗi 42P18).
 - Integration test seed: `insertMeasurement` thiếu cột `ts` (not-null, CI fail lần
   12); `seedTenant` INSERT thẳng gây `duplicate key "tenants_name_key"` khi các
   test dùng chung một DB (setup `sync.Once`) — chuyển sang `ON CONFLICT ... DO
