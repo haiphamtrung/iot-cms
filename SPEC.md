@@ -30,8 +30,8 @@ Trạng thái: SPEC là nguồn sự thật về hành vi. Code phải khớp SP
   đọc/ghi được.
 - Hai role Postgres: `iotcms` = owner, chỉ chạy migrations; `iotcms_app` = role runtime của
   Go API (`DATABASE_URL` lúc chạy). `FORCE ROW LEVEL SECURITY` bật trên mọi bảng
-  (`measurements` tạo với `columnstore => false` vì hypertable columnstore không
-  hỗ trợ RLS) nên role runtime phải khác owner. Continuous aggregate `measurements_1h` có policy riêng (matview
+  (`measurements` được tạo sau khi tắt columnstore vì hypertable columnstore
+  không hỗ trợ RLS) nên role runtime phải khác owner. Continuous aggregate `measurements_1h` có policy riêng (matview
   không kế thừa RLS từ bảng cơ sở).
 - API style: REST + OpenAPI-first (`api/openapi/openapi.yaml` là contract; client 3 frontend sinh từ đó).
 
@@ -137,9 +137,10 @@ ack: `tenants/{tenant_id}/devices/{device_id}/cmd/ack` (device → API).
   - continuous aggregate `measurements_1h` (avg/min/max/count), refresh policy, retention 365 ngày
 - `0003_rls`: tạo role `iotcms_app`, grant quyền DML cho role này, enable RLS + policy
   `tenant_id` (USING + WITH CHECK) cho mọi bảng có tenant_id, bật FORCE ROW LEVEL
-  SECURITY trên mọi bảng. Lưu ý: `measurements` được tạo ở 0002 với
-  `columnstore => false` vì hypertable bật columnstore không hỗ trợ RLS
-  (ENABLE/policy/FORCE đều bị TimescaleDB reject); workload dòng-nhỏ không cần columnar.
+  SECURITY trên mọi bảng. Lưu ý: `measurements` được tạo ở 0002 sau khi tắt
+  columnstore (`timescaledb.enable_columnstore = off`) vì hypertable bật
+  columnstore không hỗ trợ RLS (ENABLE/policy/FORCE đều bị TimescaleDB reject);
+  workload dòng-nhỏ không cần columnar.
 - `0004_cagg`: continuous aggregate `measurements_1h` + policies + RLS riêng cho view.
   Tách khỏi 0002 vì golang-migrate chạy mỗi file trong 1 transaction mà TimescaleDB
   không cho `CREATE MATERIALIZED VIEW ... WITH DATA` trong transaction block.

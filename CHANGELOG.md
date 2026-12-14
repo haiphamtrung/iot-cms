@@ -24,11 +24,13 @@
   `0004_cagg` (0002 trước đây fail trên CI: TimescaleDB không cho
   `CREATE MATERIALIZED VIEW ... WITH DATA` trong transaction block của golang-migrate).
   SPEC §6 ghi nhận.
-- Migrations: hypertable `measurements` tạo với `columnstore => false` trong
-  `0002_timescale` — TimescaleDB 2.19 mặc định bật columnstore và columnstore
-  không hỗ trợ RLS (ENABLE/policy WITH CHECK/FORCE đều bị reject; CI fail lần
-  2–4). Workload dòng-nhỏ không cần columnar; RLS measurements giữ nguyên
-  USING + WITH CHECK + FORCE đầy đủ. SPEC §3 + 0002 ghi chú.
+- Migrations: `0002_timescale` tắt columnstore trước khi tạo hypertable
+  `measurements` (`SET LOCAL timescaledb.enable_columnstore = off` trong DO block
+  có điều kiện kiểm tra GUC tồn tại — arg `columnstore =>` của create_hypertable
+  không có ở bản OSS, CI fail lần 5). TimescaleDB 2.19 mặc định bật columnstore
+  và columnstore không hỗ trợ RLS (ENABLE/policy WITH CHECK/FORCE đều bị reject;
+  CI fail lần 2–4). Workload dòng-nhỏ không cần columnar; RLS measurements giữ
+  nguyên USING + WITH CHECK + FORCE đầy đủ. SPEC §3 + 0002 ghi chú.
 
 ### Added
 - Phase 1 API (`api/`):

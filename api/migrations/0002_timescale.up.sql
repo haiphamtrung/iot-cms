@@ -10,13 +10,20 @@ CREATE TABLE measurements (
     received_at TIMESTAMPTZ     NOT NULL DEFAULT now()
 );
 
--- columnstore => off: mặc định TimescaleDB 2.19 bật columnstore trên hypertable
--- mới; columnstore không hỗ trợ RLS (ENABLE ROW LEVEL SECURITY, CREATE POLICY,
--- FORCE) → 0003_rls fail. Columnar không cần thiết cho workload dòng-nhỏ
--- (point query + agg theo bucket); dùng lại nếu sau này cần phân tích kiểu cột.
-SELECT create_hypertable('measurements', 'ts',
-    chunk_time_interval => INTERVAL '7 days',
-    columnstore => false);
+-- TimescaleDB 2.19 mặc định bật columnstore trên hypertable mới, và columnstore
+-- không hỗ trợ RLS (ENABLE/policy/FORCE bị reject — CI fail 0003). GUC
+-- timescaledb.enable_columnstore chỉ tồn tại ở bản build có columnstore nên
+-- phải SET riêng trong DO block (không thì migration fail trên bản OSS không
+-- có GUC).
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_settings WHERE name = 'timescaledb.enable_columnstore') THEN
+        SET LOCAL timescaledb.enable_columnstore = off;
+    END IF;
+END
+$$;
+
+SELECT create_hypertable('measurements', 'ts', chunk_time_interval => INTERVAL '7 days');
 
 CREATE INDEX idx_measurements_lookup
     ON measurements (tenant_id, device_id, metric_key, ts DESC);
