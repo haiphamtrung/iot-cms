@@ -8,6 +8,7 @@
 package integration
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -842,5 +843,134 @@ func TestAckAlertEvent(t *testing.T) {
 	srv.Routes().ServeHTTP(w, req)
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("no-token ack status = %d, want 401", w.Code)
+	}
+}
+
+// TestAlertStreamSSE (SPEC §8): SSE stream per tenant. Fire alert thật qua
+// webhook ingest → subscriber tenant A nhận event alert; subscriber tenant B
+// không nhận event của A (isolation theo tenant).
+func TestAlertStreamSSE(t *testing.T) {
+	appDB, ownerDB := startTimescale(t)
+	base := "sse-" + strings.ToLower(uuid.NewString()[:8])
+	a := seedTenant(t, ownerDB, base+"-a")
+	b := seedTenant(t, ownerDB, base+"-b")
+	srv := newTestServer(t, appDB, ownerDB)
+	seedAlertRule(t, ownerDB, a, "temp", ">", 40, "critical", 0)
+
+	mkTok := func(s seed, role string) string {
+		tok, err := auth.SignJWT([]byte("integration-test-secret!!"), auth.Claims{
+			Sub: s.UserID, TenantID: s.TenantID, Role: role,
+		}, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+
+	ts := httptest.NewServer(srv.Routes())
+	defer ts.Close()
+
+	openStream := func(tok string) *http.Response {
+		req, err := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/alerts/stream", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			t.Fatalf("stream status = %d, want 200", resp.StatusCode)
+		}
+		if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+			resp.Body.Close()
+			t.Fatalf("Content-Type = %q, want text/event-stream", ct)
+		}
+		return resp
+	}
+
+	respA := openStream(mkTok(a, "admin"))
+	respB := openStream(mkTok(b, "admin"))
+
+	// fire alert thật cho tenant A qua webhook ingest
+	topic := fmt.Sprintf("tenants/%d/devices/%d/telemetry", a.TenantID, a.DeviceID)
+	body := fmt.Sprintf(`{"topic":%q,"payload":%q}`, topic, `{"metric_key":"temp","value":95}`)
+	req := httptest.NewRequest(http.MethodPost, "/internal/mqtt-ingest", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("ingest status = %d, want 200 (body %s)", w.Code, w.Body.String())
+	}
+
+	// tenant A phải nhận được event alert qua SSE trong 5s
+
+	// đọc hết frame SSE đầu tiên: event: / id: / data: / blank
+	readLine := func(r *http.Response, timeout time.Duration) (string, error) {
+		type result struct {
+			line string
+			err  error
+		}
+		ch := make(chan result, 1)
+		go func() {
+			br := bufio.NewReader(r.Body)
+			line, err := br.ReadString(10)
+			ch <- result{line, err}
+		}()
+		select {
+		case res := <-ch:
+			return res.line, res.err
+		case <-time.After(timeout):
+			return "", fmt.Errorf("timeout")
+		}
+	}
+
+	var dataLine string
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			t.Fatal("tenant A không nhận SSE data: trong 5s")
+		}
+		line, err := readLine(respA, rem)
+		if err != nil {
+			t.Fatalf("tenant A không nhận SSE event: %v", err)
+		}
+		if strings.HasPrefix(line, "data: ") {
+			dataLine = line
+			break
+		}
+	}
+	respA.Body.Close()
+	respB.Body.Close()
+	if dataLine != "" {
+		dataStr := strings.TrimPrefix(dataLine, "data: ")
+		dataStr = strings.TrimRight(dataStr, "\r\n")
+		var ev struct {
+			ID        int64   `json:"id"`
+			MetricKey string  `json:"metric_key"`
+			Value     float64 `json:"value"`
+			Severity  string  `json:"severity"`
+			DeviceID  int64   `json:"device_id"`
+		}
+		if err := json.Unmarshal([]byte(dataStr), &ev); err != nil {
+			t.Fatalf("JSON decode data: %v (raw %q)", err, dataStr)
+		}
+		if ev.MetricKey != "temp" || ev.Severity != "critical" || ev.Value != 95 {
+			t.Fatalf("event sai: %+v", ev)
+		}
+		if ev.DeviceID != a.DeviceID {
+			t.Fatalf("event device_id = %d, want %d", ev.DeviceID, a.DeviceID)
+		}
+		t.Logf("SSE event tenant A: %+v", ev)
+	} else {
+		t.Fatal("không tìm thấy data: trong frame SSE")
+	}
+
+	// tenant B không nhận event của tenant A: thử đọc với timeout ngắn
+	if _, lerr := readLine(respB, 500*time.Millisecond); lerr == nil {
+		t.Fatal("tenant B nhận được event dù không có alert nào — isolation lỗi")
 	}
 }

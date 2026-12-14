@@ -24,6 +24,7 @@
   `compose up`; `.gitignore` loại file rendered (chứa secret).
 
 ### Added
+- SSE `GET /api/v1/alerts/stream` — push alert realtime per tenant (Hub in-process, publish sau commit; heartbeat 30s); integration test `TestAlertStreamSSE` (tenant A nhận event, tenant B isolation).
 - ACK API cho alert event (SPEC §7): `PATCH /api/v1/alerts/{id}` (admin JWT) set
   `acknowledged_by`/`acknowledged_at` qua tenant ctx RLS — event tenant khác 404,
   ack lại idempotent 200. Integration test fire alert thật qua webhook rồi assert

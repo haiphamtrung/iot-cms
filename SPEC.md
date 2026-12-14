@@ -179,7 +179,7 @@ ack: `tenants/{tenant_id}/devices/{device_id}/cmd/ack` (device → API).
 
 ## 8. Realtime & push (Phase 2–4)
 
-- SSE: `GET /sse/alerts` — stream alert per tenant cho web.
+- SSE: `GET /api/v1/alerts/stream` — stream alert per tenant cho web (JWT auth; implementation dùng route này thay `/sse/alerts` như thiết kế ban đầu).
 - Mobile push: FCM + APNs từ Go (Phase 4).
 
 ## 9. Vận hành

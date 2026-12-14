@@ -21,10 +21,12 @@ type Server struct {
 	jwtTTL       time.Duration
 	ingestSecret string        // shared secret webhook /internal/mqtt-ingest (rỗng = tắt)
 	alerts       *alert.Engine // nil = tắt alert engine
+	hub          *alert.Hub    // SSE bus per tenant
 }
 
 func NewServer(appDB, ownerDB *sql.DB, jwtSecret []byte, jwtTTL time.Duration, ingestSecret string) *Server {
-	return &Server{appDB: appDB, ownerDB: ownerDB, jwtSecret: jwtSecret, jwtTTL: jwtTTL, ingestSecret: ingestSecret, alerts: alert.NewEngine(appDB)}
+	hub := alert.NewHub()
+	return &Server{appDB: appDB, ownerDB: ownerDB, jwtSecret: jwtSecret, jwtTTL: jwtTTL, ingestSecret: ingestSecret, alerts: alert.NewEngine(appDB).WithHub(hub), hub: hub}
 }
 
 func (s *Server) Routes() http.Handler {
@@ -47,6 +49,7 @@ func (s *Server) Routes() http.Handler {
 
 	// Alerts (SPEC §7): ack alert event
 	mux.HandleFunc("PATCH /api/v1/alerts/{id}", s.adminOnly(s.handleAckAlert))
+	mux.HandleFunc("GET /api/v1/alerts/stream", s.authed(s.handleAlertStream))
 
 	// Internal: EMQX callbacks (SPEC §5) — không JWT, chỉ nằm trong compose network
 	mux.HandleFunc("POST /internal/mqtt-auth", s.handleMqttAuth)

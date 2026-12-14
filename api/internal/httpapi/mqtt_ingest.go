@@ -96,7 +96,8 @@ func (s *Server) handleMqttIngest(w http.ResponseWriter, r *http.Request) {
 	// Alert engine (SPEC §7): evaluate rules sau khi ghi thành công. Lỗi eval
 	// KHÔNG fail request — telemetry đã ghi là thành công, chỉ log.
 	if s.alerts != nil {
-		if fired, err := s.alerts.Evaluate(r.Context(), tenantID, deviceID, ms); err != nil {
+		fired, _, err := s.alerts.Evaluate(r.Context(), tenantID, deviceID, ms)
+		if err != nil {
 			log.Printf("alert eval error tenant=%d device=%d: %v", tenantID, deviceID, err)
 		} else if fired > 0 {
 			log.Printf("alert: %d event(s) tenant=%d device=%d", fired, tenantID, deviceID)

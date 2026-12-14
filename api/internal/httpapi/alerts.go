@@ -2,8 +2,11 @@ package httpapi
 
 import (
 	"database/sql"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
+	"time"
 )
 
 // ---- alerts (SPEC §7: alert_events fire/resolve/ack) ----
@@ -48,4 +51,49 @@ func (s *Server) handleAckAlert(w http.ResponseWriter, r *http.Request) {
 		"acknowledged_by": ackedBy,
 		"acknowledged_at": ackedAt,
 	})
+}
+
+// handleAlertStream: GET /api/v1/alerts/stream — SSE stream alert realtime per
+// tenant (SPEC §8). JWT auth qua authed middleware. Server giữ connection,
+// Hub push event khi Engine fire alert. Không dùng polling DB.
+
+// handleAlertStream: GET /api/v1/alerts/stream — SSE stream alert realtime per
+// tenant (SPEC §8). JWT auth qua authed middleware. Server giữ connection,
+// Hub push event khi Engine fire alert.
+func (s *Server) handleAlertStream(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+
+	events, unsub := s.hub.Subscribe(claimsFrom(r).TenantID)
+	defer unsub()
+
+	ctx := r.Context()
+	// heartbeat mỗi 30s để giữ connection qua proxy/LB
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			fmt.Fprint(w, ": heartbeat\n\n")
+			flusher.Flush()
+		case ev, ok := <-events:
+			if !ok {
+				return
+			}
+			data, _ := json.Marshal(ev)
+			fmt.Fprintf(w, "event: alert\nid: %d\ndata: %s\n\n", ev.ID, data)
+			flusher.Flush()
+		}
+	}
 }
