@@ -38,6 +38,12 @@ services:
     image: emqx/emqx:5.10.6
     environment:
       EMQX_NODE__NAME: emqx@iot-cms
+      # Image enterprise validate schema qua boot escript đọc từ
+      # /opt/emqx/etc/emqx.conf và bắt buộc node.cookie + node.data_dir.
+      # Mount file config tối thiểu (replace default) làm thiếu 2 trường này
+      # -> emqx boot fail ngay. Bỏ qua validate bằng env var cho chắc.
+      EMQX_NODE__COOKIE: iotcms-cookie
+      EMQX_NODE__DATA_DIR: /opt/emqx/data/mnesia
       # Render ${INGEST_SHARED_SECRET} trong URL rule engine data bridge.
       INGEST_SHARED_SECRET: ${INGEST_SHARED_SECRET:-changeme-ingest}
     ports:
