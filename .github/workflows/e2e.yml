@@ -185,6 +185,14 @@ jobs:
           if ! curl -sf http://localhost:18083/status >/dev/null 2>&1; then
             docker compose -f deploy/docker-compose.yml logs emqx | tail -60; exit 1
           fi
+          # Trạng thái authn/bridge/rule engine: nếu bridges.webhook không tạo
+          # resource hoặc rule không load thì publish OK nhưng rows=0 mãi mãi.
+          echo "==== emqx rules ===="
+          docker compose -f deploy/docker-compose.yml exec -T emqx /opt/emqx/bin/emqx ctl rules list || true
+          echo "==== emqx connectors ===="
+          docker compose -f deploy/docker-compose.yml exec -T emqx /opt/emqx/bin/emqx ctl connectors || true
+          echo "==== emqx bridges ===="
+          docker compose -f deploy/docker-compose.yml exec -T emqx /opt/emqx/bin/emqx ctl bridges || true
           # EMQX boot xong nhưng resource down (run 49258696056:
           # connector/authn/authz econnrefused liên tục) — dump log api
           # (chết hay chưa listen :8080?) + resources EMQX qua dashboard.
