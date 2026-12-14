@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+CI tích hợp xanh lần đầu: `make test-integration` pass trên service container
+TimescaleDB 2.25.2-pg16 (RLS isolation, fail-closed, privileges, CAggregate
+isolation, MQTT auth/ACL callbacks).
+
+
 ### Fixed
 - ROOT CAUSE CI fail 13/14 (RLS "không hoạt động"): `openPair` đổi credential
   DSN bằng `strings.Replace("user="+…)` — no-op với DSN dạng URL
