@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Trạng thái device (list + detail)**: `GET /devices` và `GET /devices/:id` trả thêm
+  `status` (online|offline|unknown) + `last_seen`. Không thêm cột — derive từ telemetry
+  mới nhất (`max(ts)` trong measurements): online nếu trong cửa sổ 5 phút, offline nếu quá,
+  unknown nếu chưa gửi. List chạy 2 bước (page ids → LEFT JOIN theo ids) giữ nguyên phân
+  trang cũ. Unit `TestDeriveStatus` + integration `TestDeviceStatusDerivation`.
+
 ### Fixed
 - OpenAPI khớp code (G2 rà soát phase 1): `POST /devices/{id}/rotate-token`
   đổi khai 201 → 200 (code trả `http.StatusOK`); limit `GET /devices` thêm

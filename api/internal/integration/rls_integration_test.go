@@ -1296,6 +1296,106 @@ func deviceReq(t *testing.T, srv *httpapi.Server, method, url, body, token strin
 	return w
 }
 
+// TestDeviceStatusDerivation: status/last_seen derive từ telemetry mới nhất
+// (max ts trong measurements) — KHÔNG có cột last_seen. 3 trạng thái:
+//
+//	unknown (chưa gửi telemetry), online (ts mới trong cửa sổ 5 phút),
+//	offline (ts quá cửa sổ). Kèm kiểm tra cô lập tenant: max(ts) của tenant
+//	khác không được thấy (RLS measurements policy).
+func TestDeviceStatusDerivation(t *testing.T) {
+	appDB, ownerDB := startTimescale(t)
+	base := "devstat-" + strings.ToLower(uuid.NewString()[:8])
+	s := seedTenant(t, ownerDB, base) // dev-1, chưa có telemetry
+	srv := newTestServer(t, appDB, ownerDB)
+	adminTok := jwtFor(t, s.TenantID, "admin")
+
+	type devOut struct {
+		ID       int64      `json:"id"`
+		Name     string     `json:"name"`
+		Status   string     `json:"status"`
+		LastSeen *time.Time `json:"last_seen"`
+	}
+	getDev := func(id int64) devOut {
+		t.Helper()
+		w := deviceReq(t, srv, http.MethodGet, fmt.Sprintf("/api/v1/devices/%d", id), "", adminTok)
+		if w.Code != http.StatusOK {
+			t.Fatalf("get %d status = %d (body %s)", id, w.Code, w.Body.String())
+		}
+		var d devOut
+		if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil {
+			t.Fatalf("decode get: %v", err)
+		}
+		return d
+	}
+	listStatus := func(id int64) devOut {
+		t.Helper()
+		w := deviceReq(t, srv, http.MethodGet, "/api/v1/devices?limit=200", "", adminTok)
+		if w.Code != http.StatusOK {
+			t.Fatalf("list status = %d (body %s)", w.Code, w.Body.String())
+		}
+		var list []devOut
+		if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+			t.Fatalf("decode list: %v", err)
+		}
+		for _, d := range list {
+			if d.ID == id {
+				return d
+			}
+		}
+		t.Fatalf("device %d not in list", id)
+		return devOut{}
+	}
+
+	// 1. Chưa gửi telemetry → unknown / last_seen null ở CẢ list lẫn detail.
+	if d := getDev(s.DeviceID); d.Status != "unknown" || d.LastSeen != nil {
+		t.Fatalf("fresh device detail: status=%q last_seen=%v, want unknown/nil", d.Status, d.LastSeen)
+	}
+	if d := listStatus(s.DeviceID); d.Status != "unknown" || d.LastSeen != nil {
+		t.Fatalf("fresh device list: status=%q last_seen=%v, want unknown/nil", d.Status, d.LastSeen)
+	}
+
+	// 2. Telemetry mới (now()) → online; last_seen ≈ now.
+	if _, err := ownerDB.ExecContext(rContext(),
+		`INSERT INTO measurements (tenant_id, device_id, metric_key, value, ts) VALUES ($1, $2, 'temp', 21.5, now())`,
+		s.TenantID, s.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	if d := getDev(s.DeviceID); d.Status != "online" || d.LastSeen == nil {
+		t.Fatalf("after fresh telemetry: status=%q last_seen=%v, want online/non-nil", d.Status, d.LastSeen)
+	}
+	if d := listStatus(s.DeviceID); d.Status != "online" || d.LastSeen == nil {
+		t.Fatalf("list after fresh telemetry: status=%q last_seen=%v, want online/non-nil", d.Status, d.LastSeen)
+	}
+
+	// 3. Telemetry cũ (ts quá cửa sổ 5 phút) → offline. Ghi thêm row cũ và
+	// xoá row mới: max(ts) còn lại là row cũ.
+	if _, err := ownerDB.ExecContext(rContext(),
+		`INSERT INTO measurements (tenant_id, device_id, metric_key, value, ts) VALUES ($1, $2, 'temp', 19.0, now() - interval '1 hour')`,
+		s.TenantID, s.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ownerDB.ExecContext(rContext(),
+		`DELETE FROM measurements WHERE tenant_id = $1 AND device_id = $2 AND ts > now() - interval '5 minutes'`,
+		s.TenantID, s.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	if d := getDev(s.DeviceID); d.Status != "offline" {
+		t.Fatalf("after stale telemetry: status=%q, want offline", d.Status)
+	}
+	if d := listStatus(s.DeviceID); d.Status != "offline" {
+		t.Fatalf("list after stale telemetry: status=%q, want offline", d.Status)
+	}
+
+	// 4. Tenant khác không nhìn thấy trạng thái/telemetry của tenant này
+	// (cross-tenant get đã 404 — RLS measurements cũng không cho leak ts).
+	other := seedTenant(t, ownerDB, base+"-other")
+	otherTok := jwtFor(t, other.TenantID, "admin")
+	w := deviceReq(t, srv, http.MethodGet, fmt.Sprintf("/api/v1/devices/%d", s.DeviceID), "", otherTok)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("cross-tenant get status = %d, want 404", w.Code)
+	}
+}
+
 // TestDeviceCRUDEndToEnd: SPEC §5 Devices — create/get/list/patch/delete/
 // rotate-token full round-trip, cô lập tenant, token chỉ trả 1 lần.
 func TestDeviceCRUDEndToEnd(t *testing.T) {

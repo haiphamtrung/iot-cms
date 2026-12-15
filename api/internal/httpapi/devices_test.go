@@ -143,3 +143,30 @@ func TestAlertListRouteRegistered(t *testing.T) {
 		t.Fatalf("status = %d, want 401", w.Code)
 	}
 }
+
+// ---- deriveStatus (SPEC §5 status device) ----
+
+// TestDeriveStatus: cửa sổ online 5 phút quanh last_seen; nil → unknown;
+// last_seen tương lai (clock lệch) vẫn online. Thuần — không cần DB.
+func TestDeriveStatus(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		name     string
+		lastSeen *time.Time
+		want     string
+	}{
+		{"nil unknown", nil, "unknown"},
+		{"vừa gửi online", ptrTime(now), "online"},
+		{"đúng 5 phút online", ptrTime(now.Add(-5 * time.Minute)), "online"},
+		{"hơi quá 5 phút offline", ptrTime(now.Add(-5*time.Minute - time.Second)), "offline"},
+		{"rất lâu offline", ptrTime(now.Add(-48 * time.Hour)), "offline"},
+		{"tương lai vẫn online", ptrTime(now.Add(10 * time.Minute)), "online"},
+	}
+	for _, c := range cases {
+		if got := deriveStatus(c.lastSeen, now); got != c.want {
+			t.Errorf("%s: deriveStatus = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func ptrTime(t time.Time) *time.Time { return &t }

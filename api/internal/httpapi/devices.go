@@ -114,21 +114,57 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	// (0 rows); app.tenant_id còn sót từ connection pooled trước cũng leak rows
 	// tenant khác. Cùng lý do với listMeasurements bên dưới.
 	type dev struct {
-		ID        int64     `json:"id"`
-		Name      string    `json:"name"`
-		CreatedAt time.Time `json:"created_at"`
+		ID        int64      `json:"id"`
+		Name      string     `json:"name"`
+		CreatedAt time.Time  `json:"created_at"`
+		Status    string     `json:"status"`
+		LastSeen  *time.Time `json:"last_seen"`
 	}
 	out := []dev{}
 	err := withTenant(r.Context(), s.appDB, claimsFrom(r).TenantID, func(q queryer) error {
+		// Bước 1: id của trang hiện tại (giữ nguyên thứ tự phân trang cũ).
+		idRows, err := q.QueryContext(r.Context(),
+			`SELECT id FROM devices ORDER BY id LIMIT $1 OFFSET $2`, limit, offset)
+		if err != nil {
+			return err
+		}
+		var deviceIDs []int64
+		for idRows.Next() {
+			var id int64
+			if err := idRows.Scan(&id); err != nil {
+				idRows.Close()
+				return err
+			}
+			deviceIDs = append(deviceIDs, id)
+		}
+		if err := idRows.Err(); err != nil {
+			idRows.Close()
+			return err
+		}
+		idRows.Close()
+		if len(deviceIDs) == 0 {
+			return nil
+		}
+		// Bước 2: join telemetry — last_seen = max(ts) mới nhất của device.
+		// KHÔNG thêm cột last_seen (yêu cầu): idx_measurements_lookup
+		// (tenant_id, device_id, metric_key, ts DESC) phục vụ max(ts) theo
+		// device_id; GROUP BY d.id giữ nguyên thứ tự và đủ 1 row/device kể cả
+		// device chưa từng gửi telemetry (LEFT JOIN → NULL → "unknown").
 		rows, err := q.QueryContext(r.Context(),
-			`SELECT id, name, created_at FROM devices ORDER BY id LIMIT $1 OFFSET $2`, limit, offset)
+			`SELECT d.id, d.name, d.created_at, max(m.ts)
+			 FROM devices d LEFT JOIN measurements m ON m.device_id = d.id
+			 WHERE d.id = ANY($1)
+			 GROUP BY d.id, d.name, d.created_at
+			 ORDER BY d.id`, deviceIDs)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
+		now := time.Now()
 		for rows.Next() {
 			var d dev
-			if err := rows.Scan(&d.ID, &d.Name, &d.CreatedAt); err == nil {
+			if err := rows.Scan(&d.ID, &d.Name, &d.CreatedAt, &d.LastSeen); err == nil {
+				d.Status = deriveStatus(d.LastSeen, now)
 				out = append(out, d)
 			}
 		}
@@ -184,6 +220,7 @@ func (s *Server) getDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	var name string
 	var createdAt time.Time
+	var lastSeen *time.Time
 	err := withTenant(r.Context(), s.appDB, claimsFrom(r).TenantID, func(q queryer) error {
 		return q.QueryRowContext(r.Context(),
 			`SELECT name, created_at FROM devices WHERE id = $1`, id).Scan(&name, &createdAt)
@@ -192,7 +229,13 @@ func (s *Server) getDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "device not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": id, "name": name, "created_at": createdAt})
+	// last_seen = telemetry mới nhất (cùng nguồn với listDevices).
+	_ = withTenant(r.Context(), s.appDB, claimsFrom(r).TenantID, func(q queryer) error {
+		return q.QueryRowContext(r.Context(),
+			`SELECT max(ts) FROM measurements WHERE device_id = $1`, id).Scan(&lastSeen)
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "name": name, "created_at": createdAt,
+		"status": deriveStatus(lastSeen, time.Now()), "last_seen": lastSeen})
 }
 
 func (s *Server) patchDevice(w http.ResponseWriter, r *http.Request) {
@@ -356,6 +399,28 @@ func (s *Server) listMeasurements(w http.ResponseWriter, r *http.Request) {
 // parsePathID đọc {id} từ path. id rác (không phải số, <= 0) → 400 — cùng
 // cách getDevice/listAggregate/ack alert đã làm. Bỏ qua error sẽ để id=0
 // lọt xuống query và trả 404 sai ngữ nghĩa (bad input ≠ not found).
+// deviceOnlineWindow: device coi là online nếu telemetry (max ts) nằm trong
+// cửa sổ này so với now(). Ngưỡng cố định theo v1 — Phase 2 (rule offline)
+// sẽ có cửa sổ riêng per-rule; khi đó cân nhắc gom về config.
+const deviceOnlineWindow = 5 * time.Minute
+
+// deriveStatus suy ra trạng thái device từ last_seen (telemetry mới nhất):
+//   - last_seen nil (chưa từng gửi telemetry) → "unknown"
+//   - last_seen trong deviceOnlineWindow so với now → "online"
+//   - còn lại → "offline"
+//
+// last_seen trong tương lai (device clock lệch) vẫn là "online" — miễn là
+// chưa quá hạn so với now. Tách thuần để unit test không cần DB.
+func deriveStatus(lastSeen *time.Time, now time.Time) string {
+	if lastSeen == nil {
+		return "unknown"
+	}
+	if now.Sub(*lastSeen) <= deviceOnlineWindow {
+		return "online"
+	}
+	return "offline"
+}
+
 func parsePathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {

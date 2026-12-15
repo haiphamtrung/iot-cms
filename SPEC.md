@@ -71,9 +71,11 @@ Base `/api/v1`. Auth bằng `Authorization: Bearer <JWT>` trừ ghi chú khác.
   Thực tế v1: tenant tạo trực tiếp bằng SQL (psql/migration seed), endpoint CRUD tenant KHÔNG expose. Ghi rõ: SPEC §4.
 
 ### Devices
-- `GET /devices?limit=&offset=` — list, chỉ devices của tenant hiện tại.
+- `GET /devices?limit=&offset=` — list, chỉ devices của tenant hiện tại. Mỗi phần tử kèm `status` + `last_seen`.
 - `POST /devices` {name} → {id, name, token} — token chỉ trả 1 lần (admin).
-- `GET /devices/:id` — detail + trạng thái online/offline (Phase 2 có; v1 trả cơ bản).
+- `GET /devices/:id` — detail + trạng thái device. `status` ∈ online|offline|unknown derive từ telemetry
+  mới nhất (`max(ts)` trong measurements) — không lưu cột riêng: online nếu `last_seen` trong cửa sổ 5 phút,
+  offline nếu quá, unknown nếu chưa từng gửi telemetry. Phase 2 rule offline sẽ có cửa sổ per-rule riêng.
 - `PATCH /devices/:id` {name} (admin).
 - `DELETE /devices/:id` (admin).
 - `POST /devices/:id/rotate-token` → {token} (admin, token mới trả 1 lần).

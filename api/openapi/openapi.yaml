@@ -48,7 +48,12 @@ paths:
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
       responses:
         "200":
-          description: danh sách devices
+          description: >-
+            Danh sách devices, mỗi phần tử {id, name, created_at, status,
+            last_seen}. status ∈ online|offline|unknown — derive từ telemetry
+            mới nhất (max ts trong measurements): online nếu last_seen trong
+            cửa sổ 5 phút, offline nếu quá, unknown nếu chưa từng gửi.
+            last_seen null khi unknown.
     post:
       summary: Tạo device (admin) — token trả đúng 1 lần
       requestBody:
@@ -70,6 +75,9 @@ paths:
       - { name: id, in: path, required: true, schema: { type: integer } }
     get:
       summary: Chi tiết device
+      description: >-
+        Trả {id, name, created_at, status, last_seen}; status/last_seen cùng
+        nguồn với list (max ts measurements, cửa sổ online 5 phút).
       responses:
         "200": { description: ok }
         "404": { description: không tồn tại trong tenant }
