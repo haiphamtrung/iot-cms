@@ -238,11 +238,18 @@ func (s *Server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleAlertStream: GET /api/v1/alerts/stream — SSE stream alert realtime per
-// tenant (SPEC §8). JWT auth qua authed middleware. Server giữ connection,
-// Hub push event khi Engine fire alert.
+// tenant (SPEC §8). Xác thực: JWT header HOẶC ?ticket= one-time (web
+// EventSource không set được header — xem tickets.go). Route không bọc
+// authed vì ticket là đường xác thực thứ hai.
 func (s *Server) handleAlertStream(w http.ResponseWriter, r *http.Request) {
-	flusher, ok := w.(http.Flusher)
+	claims, ok := s.streamClaims(r)
 	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	flusher, isFlusher := w.(http.Flusher)
+	if !isFlusher {
 		writeError(w, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
@@ -254,7 +261,7 @@ func (s *Server) handleAlertStream(w http.ResponseWriter, r *http.Request) {
 	// Subscribe TRƯỚC WriteHeader: client nhận headers là fire được ingest
 	// ngay — nếu Subscribe sau, event đầu có thể publish trước khi sub
 	// kịp đăng ký và bị mất.
-	events, unsub := s.hub.Subscribe(claimsFrom(r).TenantID)
+	events, unsub := s.hub.Subscribe(claims.TenantID)
 	defer unsub()
 
 	w.WriteHeader(http.StatusOK)

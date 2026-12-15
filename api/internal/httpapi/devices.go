@@ -23,12 +23,13 @@ type Server struct {
 	alerts       *alert.Engine  // nil = tắt alert engine
 	hub          *alert.Hub     // SSE bus per tenant
 	sweeper      *alert.Sweeper // scanner offline (SPEC §7) — main Start
+	tickets      *TicketStore   // ticket SSE one-time (SPEC §8)
 }
 
 func NewServer(appDB, ownerDB *sql.DB, jwtSecret []byte, jwtTTL time.Duration, ingestSecret string) *Server {
 	hub := alert.NewHub()
 	sweeper := alert.NewSweeper(ownerDB, appDB).WithHub(hub)
-	return &Server{appDB: appDB, ownerDB: ownerDB, jwtSecret: jwtSecret, jwtTTL: jwtTTL, ingestSecret: ingestSecret, alerts: alert.NewEngine(appDB).WithHub(hub), hub: hub, sweeper: sweeper}
+	return &Server{appDB: appDB, ownerDB: ownerDB, jwtSecret: jwtSecret, jwtTTL: jwtTTL, ingestSecret: ingestSecret, alerts: alert.NewEngine(appDB).WithHub(hub), hub: hub, sweeper: sweeper, tickets: NewTicketStore()}
 }
 
 // Sweeper trả sweeper offline để main.go chạy nền (Start(ctx)). Nil-check
@@ -57,7 +58,11 @@ func (s *Server) Routes() http.Handler {
 	// Alerts (SPEC §7/§8): list lịch sử, ack, SSE stream
 	mux.HandleFunc("GET /api/v1/alerts", s.authed(s.handleListAlerts))
 	mux.HandleFunc("PATCH /api/v1/alerts/{id}", s.adminOnly(s.handleAckAlert))
-	mux.HandleFunc("GET /api/v1/alerts/stream", s.authed(s.handleAlertStream))
+	// SSE: auth JWT header hoặc ?ticket= một lần (web EventSource — SPEC §8).
+	// Route KHÔNG bọc authed vì handleAlertStream tự xác thực (ticket thay
+	// header được); issue ticket vẫn bắt buộc JWT.
+	mux.HandleFunc("GET /api/v1/alerts/stream", s.handleAlertStream)
+	mux.HandleFunc("POST /api/v1/alerts/tickets", s.authed(s.handleIssueStreamTicket))
 
 	// Internal: EMQX callbacks (SPEC §5) — không JWT, chỉ nằm trong compose network
 	mux.HandleFunc("POST /internal/mqtt-auth", s.handleMqttAuth)

@@ -4,6 +4,13 @@
 
 ### Added
 
+- **Ticket auth SSE (SPEC §8)**: `POST /api/v1/alerts/tickets` (JWT) phát hành
+  ticket one-time random 256-bit hex, TTL 30s; `GET /alerts/stream` nhận
+  `?ticket=` thay header Bearer (web EventSource không set được header) —
+  consume ngay, dùng lại/hết hạn → 401. JWT header vẫn là kênh chính cho
+  native. Test: unit `TestTicketStoreIssueConsume`, `TestTicketStoreExpired`,
+  `TestIssueStreamTicketRouteAuth`, `TestStreamRouteTicketAuth`; integration
+  `TestStreamTicketAuth` (xin ticket → stream → nhận alert → reuse 401).
 - **Alert offline/online (SPEC §7)**: rule offline qua sentinel
   `metric_key='__offline__'` (migration `0005_alert_rule_kind`: op/threshold
   nullable). Sweeper nền quét mỗi phút: device có telemetry quá cửa sổ 5 phút

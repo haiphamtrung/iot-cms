@@ -13,6 +13,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1838,4 +1839,152 @@ func TestOfflineAlertLifecycle(t *testing.T) {
 	if n != 0 || fired != 0 {
 		t.Fatalf("never-seen device: fired = %d, events = %d, want 0/0", fired, n)
 	}
+}
+
+// TestStreamTicketAuth (SPEC §8): web EventSource không set được header
+// Authorization nên xin ticket one-time (TTL 30s) rồi mở stream bằng
+// ?ticket=. Flow thật qua HTTP: POST /alerts/tickets (JWT header) →
+// GET /alerts/stream?ticket=... → 200 SSE; dùng lại ticket → 401.
+func TestStreamTicketAuth(t *testing.T) {
+	appDB, ownerDB := startTimescale(t)
+	base := "tkt-" + strings.ToLower(uuid.NewString()[:8])
+	a := seedTenant(t, ownerDB, base+"-a")
+	srv := newTestServer(t, appDB, ownerDB)
+
+	mkTok := func(s seed, role string) string {
+		tok, err := auth.SignJWT([]byte("integration-test-secret!!"), auth.Claims{
+			Sub: s.UserID, TenantID: s.TenantID, Role: role,
+		}, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+
+	ts := httptest.NewServer(srv.Routes())
+	defer ts.Close()
+	sseClient := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+
+	// 1. POST /alerts/tickets không JWT → 401
+	resp, err := http.Post(ts.URL+"/api/v1/alerts/tickets", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("no-jwt tickets: status = %d, want 401", resp.StatusCode)
+	}
+
+	// 2. Xin ticket bằng JWT admin
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/alerts/tickets", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+mkTok(a, "admin"))
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Fatalf("tickets: status = %d (body %s)", resp.StatusCode, body)
+	}
+	var out struct {
+		Ticket    string    `json:"ticket"`
+		ExpiresAt time.Time `json:"expires_at"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if len(out.Ticket) != 64 || out.ExpiresAt.IsZero() {
+		t.Fatalf("ticket/expires_at invalid: len=%d exp=%v", len(out.Ticket), out.ExpiresAt)
+	}
+
+	// 3. Mở stream bằng ?ticket= (không header) → 200 SSE, tenant đúng.
+	//    Verify tenant bằng cách fire alert cho tenant A và đọc được event.
+	streamURL := ts.URL + "/api/v1/alerts/stream?ticket=" + out.Ticket
+	streamCtx, stopStream := context.WithCancel(context.Background())
+	defer stopStream()
+	sreq, err := http.NewRequestWithContext(streamCtx, http.MethodGet, streamURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sresp, err := sseClient.Do(sreq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sresp.StatusCode != http.StatusOK {
+		sresp.Body.Close()
+		t.Fatalf("stream ticket: status = %d, want 200", sresp.StatusCode)
+	}
+	if ct := sresp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		sresp.Body.Close()
+		t.Fatalf("Content-Type = %q", ct)
+	}
+	// 1 goroutine + 1 bufio.Reader chung cả vòng đời response (gotcha:
+	// reader mới mỗi lần đọc sẽ mất dòng đã buffer trong reader cũ).
+	lines := make(chan string, 64)
+	lerr := make(chan error, 1)
+	go func() {
+		br := bufio.NewReader(sresp.Body)
+		for {
+			line, err := br.ReadString(10)
+			if line != "" {
+				lines <- line
+			}
+			if err != nil {
+				lerr <- err
+				return
+			}
+		}
+	}()
+
+	// fire alert tenant A qua ingest để chứng minh stream đúng tenant
+	seedAlertRule(t, ownerDB, a, "temp", ">", 40, "critical", 0)
+	topic := fmt.Sprintf("tenants/%d/devices/%d/telemetry", a.TenantID, a.DeviceID)
+	body := fmt.Sprintf(`{"topic":%q,"payload":%q}`, topic, `{"metric_key":"temp","value":95}`)
+	ireq := httptest.NewRequest(http.MethodPost, "/internal/mqtt-ingest", strings.NewReader(body))
+	ireq.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(w, ireq)
+	if w.Code != http.StatusOK {
+		t.Fatalf("ingest status = %d, want 200", w.Code)
+	}
+
+	// bỏ qua heartbeat/line rác, chờ đúng event alert trong 5s
+	deadline := time.After(5 * time.Second)
+	gotAlert := false
+	for !gotAlert {
+		select {
+		case line := <-lines:
+			if strings.HasPrefix(line, "event: alert") {
+				gotAlert = true
+			}
+		case err := <-lerr:
+			t.Fatalf("stream read: %v", err)
+		case <-deadline:
+			t.Fatal("no alert event on ticket stream within 5s")
+		}
+	}
+	// 4. Dùng lại ticket đã tiêu → 401. Stream cũ vẫn mở (conn còn sống),
+	// request mới đi trên conn khác (DisableKeepAlives). Xong mới dừng
+	// stream để handler cũ thoát trước khi ts.Close().
+	// (Không đặt Client.Timeout cho request SSE: stream là response vô hạn —
+	// Timeout áp dụng cả vòng đọc body, sẽ cắt ngang cả bước 3.)
+	// Close body trước khi gọi: server chỉ cancel handler khi conn đóng;
+	// nếu chưa đóng, conn cũ còn treo và request sau có thể chờ conn đó
+	// (đã treo 600s một lần khi thứ tự này sai).
+	sresp.Body.Close()
+	rreuse, _ := http.NewRequest(http.MethodGet, streamURL, nil)
+	sresp2, err := sseClient.Do(rreuse)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sresp2.Body.Close()
+	if sresp2.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("ticket reuse: status = %d, want 401", sresp2.StatusCode)
+	}
+	stopStream()
 }

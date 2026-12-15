@@ -145,13 +145,40 @@ paths:
       summary: SSE stream alert realtime per tenant (SPEC §8)
       description: >-
         Kênh text/event-stream. Xác thực qua header Authorization: Bearer
-        (client native set header OK). Web EventSource không set được header —
-        sẽ hỗ trợ ticket ngắn hạn: POST /api/v1/alerts/stream-ticket (authed)
-        trả {ticket, expires_at}, dùng GET /alerts/stream?ticket=... (ticket
-        random 256-bit, TTL ~30s, single-use). JWT thật không được đưa vào
-        query param (lọt access log/Referer).
+        (client native set header OK) HOẶC query param ?ticket= one-time:
+        web EventSource không set được header → POST /alerts/tickets (JWT)
+        nhận {ticket, expires_at} rồi mở GET /alerts/stream?ticket=... (ticket
+        random 256-bit, TTL 30s, single-use, đã tiêu/expired → 401).
+        JWT thật không được đưa vào query param (lọt access log/Referer).
         Event `alert` cho cả fire lẫn resolve: rule offline (`__offline__`,
         SPEC §7) — sweeper nền fire khi device mất telemetry quá 5 phút,
         engine set resolved khi telemetry trở lại.
+      parameters:
+        - name: ticket
+          in: query
+          required: false
+          description: >-
+            Ticket one-time thay cho header Bearer (web EventSource). Nếu có,
+            ticket được consume ngay; không hợp lệ/hết hạn/dùng lại → 401.
+          schema: { type: string }
       responses:
         '200': { description: 'text/event-stream, event: alert' }
+        '401': { description: 'thiếu/kém xác thực — không JWT header, không ticket hợp lệ' }
+  /alerts/tickets:
+    post:
+      summary: Phát hành ticket one-time cho SSE /alerts/stream (SPEC §8)
+      description: >-
+        Yêu cầu JWT hợp lệ (header Authorization). Trả ticket random 256-bit
+        (hex 64 ký tự), TTL 30s, dùng 1 lần cho GET /alerts/stream?ticket=...
+        — kênh xác thực cho web EventSource vốn không set được header.
+      responses:
+        '200':
+          description: 'ticket đã phát hành'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ticket: { type: string, example: 'b0f...64 hex' }
+                  expires_at: { type: string, format: date-time }
+        '401': { description: 'thiếu/kém xác thực (không JWT hợp lệ)' }

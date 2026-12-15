@@ -203,12 +203,12 @@ ack: `tenants/{tenant_id}/devices/{device_id}/cmd/ack` (device → API).
 ## 8. Realtime & push (Phase 2–4)
 
 - SSE: `GET /api/v1/alerts/stream` — stream alert per tenant cho web (JWT auth; implementation dùng route này thay `/sse/alerts` như thiết kế ban đầu).
-  - Auth SSE (thiết kế đã chốt, chưa implement): header `Authorization: Bearer` vẫn
+  - Auth SSE (đã implement): header `Authorization: Bearer` vẫn
     là kênh chính (Android okhttp-sse, iOS URLSession bytes — set header OK).
-    Thêm ticket ngắn hạn cho web EventSource (không set được header):
-    `POST /api/v1/alerts/stream-ticket` (authed) trả `{ticket, expires_at}` —
-    random 256-bit, TTL ~30s, single-use; web dùng `GET /alerts/stream?ticket=...`
-    để EventSource native chạy. Server verify ticket map sang claims rồi subscribe Hub.
+    Ticket ngắn hạn cho web EventSource (không set được header):
+    `POST /api/v1/alerts/tickets` (JWT) trả `{ticket, expires_at}` —
+    random 256-bit, TTL 30s, single-use; web dùng `GET /alerts/stream?ticket=...`
+    để EventSource native chạy. Server consume ticket map sang claims rồi subscribe Hub.
     Query-param JWT thật KHÔNG được hỗ trợ (lọt access log/Referer); ticket lọt
     log cũng vô hại vì hết hạn + dùng 1 lần. Mỗi lần reconnect web xin ticket mới.
 - Mobile push: FCM + APNs từ Go (Phase 4).

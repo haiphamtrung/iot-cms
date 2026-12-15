@@ -28,7 +28,7 @@ func signToken(t *testing.T, tenantID int64, role string) string {
 // nên handler không kịp chạy query (DB nil — chạm tới sẽ panic, chính là
 // chứng minh auth chặn trước).
 func newUnitServer() *Server {
-	return &Server{jwtSecret: []byte("unit-test-secret!!"), jwtTTL: time.Hour}
+	return &Server{jwtSecret: []byte("unit-test-secret!!"), jwtTTL: time.Hour, tickets: NewTicketStore()}
 }
 
 func doReq(srv *Server, method, url, body, token string) *httptest.ResponseRecorder {
