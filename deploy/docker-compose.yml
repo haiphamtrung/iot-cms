@@ -98,14 +98,8 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  web:
-    build:
-      context: ../web
-    ports:
-      - "3000:80"
-    depends_on:
-      - api
-    restart: unless-stopped
+  # web: Phase 3 mới có code (web/ hiện chỉ README — build sẽ fail).
+  # Phase 3 thêm lại service này cùng Dockerfile.
 
 volumes:
   tsdb-data:

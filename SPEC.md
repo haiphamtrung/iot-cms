@@ -52,7 +52,7 @@ Trạng thái: SPEC là nguồn sự thật về hành vi. Code phải khớp SP
 
 - User: JWT (HS256, secret từ env `JWT_SECRET`). Claims: `sub` (user id), `tenant_id`, `role` (`admin` | `viewer`).
   - `admin`: toàn quyền trong tenant. `viewer`: chỉ đọc.
-- Tenant tạo bằng tay (CLI/DB); không có self-signup ở v1. Cột `device_limit` trên tenants (chưa enforce ở v1, chuẩn bị cho billing).
+- Tenant tạo bằng tay (SQL/psql, migration seed); không có self-signup ở v1. Cột `device_limit` trên tenants (chưa enforce ở v1, chuẩn bị cho billing).
 - Device: token riêng, phát hành khi tạo device (hiển thị đúng 1 lần) hoặc rotate.
   - Lưu SHA-256 hash, không lưu plaintext.
   - MQTT authN: EMQX gọi `POST /internal/mqtt-auth` (nội bộ) → Go API verify token → allow/deny.
@@ -68,7 +68,7 @@ Base `/api/v1`. Auth bằng `Authorization: Bearer <JWT>` trừ ghi chú khác.
 
 ### Tenants (admin)
 - `POST /tenants` {name, device_limit} → tenant (chỉ super-admin CLI tạo tenant thực tế; endpoint này admin của tenant cha không tồn tại ở v1 — để dành).
-  Thực tế v1: tenant tạo bằng CLI `api/cmd/mkt` (migration seed), endpoint CRUD tenant KHÔNG expose. Ghi rõ: SPEC §4.
+  Thực tế v1: tenant tạo trực tiếp bằng SQL (psql/migration seed), endpoint CRUD tenant KHÔNG expose. Ghi rõ: SPEC §4.
 
 ### Devices
 - `GET /devices?limit=&offset=` — list, chỉ devices của tenant hiện tại.
@@ -194,8 +194,9 @@ ack: `tenants/{tenant_id}/devices/{device_id}/cmd/ack` (device → API).
 
 ## 9. Vận hành
 
-- Deploy: Docker Compose (prod + staging cùng hình). Services: timescale, migrate (one-shot), api, emqx, web.
-  - Thứ tự: timescale healthy → migrate up → api → emqx → web.
+- Deploy: Docker Compose (prod + staging cùng hình). Services: timescale, migrate (one-shot), api, emqx (web chỉ có khi Phase 3 scaffold `web/` — xem ghi chú bên dưới).
+  - Thứ tự: timescale healthy → migrate up → api → emqx → web (nếu có).
+  - Ghi chú: service `web` đã bị loại khỏi `deploy/docker-compose.yml` vì `web/` chỉ có README (Phase 3 mới có code); Phase 3 thêm lại cùng Dockerfile.
 - CI: GitHub Actions, service container `timescale/timescaledb`, chạy migrate + test + build.
 - Env config: `DATABASE_URL` (dùng role `iotcms_app`), `MIGRATE_DATABASE_URL` (role `iotcms`
   owner, cho service migrate), `JWT_SECRET`, `APP_DB_PASSWORD`, `MQTT_URL`, `HTTP_ADDR`, `PORT`,

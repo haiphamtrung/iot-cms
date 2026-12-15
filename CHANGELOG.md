@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Fixed
+- OpenAPI khớp code (G2 rà soát phase 1): `POST /devices/{id}/rotate-token`
+  đổi khai 201 → 200 (code trả `http.StatusOK`); limit `GET /devices` thêm
+  `maximum: 200` và limit `GET /devices/{id}/measurements` default 1000 → 100
+  (khớp clamp trong code, max 1000 giữ qua maximum).
+- SPEC bỏ tham chiếu tới CLI `api/cmd/mkt` KHÔNG tồn tại (G3): thực tế tenant
+  v1 tạo trực tiếp bằng SQL/psql; ghi rõ ở §5 (Tenants) và §4.
+- Bỏ service `web` khỏi `deploy/docker-compose.yml` (G3): `web/` chỉ có README
+  (Phase 3), build context `../web` không có Dockerfile nên `compose up`
+  đầy đủ sẽ fail. SPEC §9 ghi chú thêm lại cùng Dockerfile ở Phase 3.
+
 ### Added
 - api: handler devices dùng chung `parsePathID` — path `{id}` rác (không phải
   số, <= 0, overflow) → 400 thay vì để `id=0` lọt xuống query trả 404 sai ngữ

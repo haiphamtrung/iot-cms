@@ -44,7 +44,7 @@ paths:
     get:
       summary: List devices của tenant hiện tại
       parameters:
-        - { name: limit, in: query, schema: { type: integer, default: 50 } }
+        - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 200 } }
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
       responses:
         "200":
@@ -87,7 +87,7 @@ paths:
     post:
       summary: Rotate device token (admin) — token mới trả đúng 1 lần
       responses:
-        "201":
+        "200":
           description: token mới
   /devices/{id}/measurements:
     parameters:
@@ -95,7 +95,7 @@ paths:
       - { name: metric_key, in: query, required: true, schema: { type: string } }
       - { name: from, in: query, required: true, schema: { type: string, format: date-time } }
       - { name: to, in: query, required: true, schema: { type: string, format: date-time } }
-      - { name: limit, in: query, schema: { type: integer, default: 1000 } }
+      - { name: limit, in: query, schema: { type: integer, default: 100, maximum: 1000 } }
     get:
       summary: Telemetry raw (≤90 ngày)
       responses:
