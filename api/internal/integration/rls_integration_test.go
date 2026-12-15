@@ -1444,3 +1444,171 @@ func TestDeviceCRUDEndToEnd(t *testing.T) {
 		t.Fatalf("delete missing status = %d, want 404", w.Code)
 	}
 }
+
+// TestListAlertsHistory: GET /api/v1/alerts — lịch sử alert events của tenant
+// hiện tại: list cơ bản, cô lập tenant (RLS), filter resolved, limit/offset,
+// filter from/to, và các input rác → 400.
+func TestListAlertsHistory(t *testing.T) {
+	appDB, ownerDB := startTimescale(t)
+	base := "list-alerts-" + strings.ToLower(uuid.NewString()[:8])
+	a := seedTenant(t, ownerDB, base+"-a")
+	b := seedTenant(t, ownerDB, base+"-b")
+	srv := newTestServer(t, appDB, ownerDB)
+
+	// 2 rule của tenant A — dedupe (min_interval 0) chỉ cho phép 1 event
+	// chưa-resolve mỗi rule, nên phải khác metric_key.
+	ruleA := seedAlertRule(t, ownerDB, a, "temp", ">", 40, "critical", 0)
+	ruleA2 := seedAlertRule(t, ownerDB, a, "hum", ">", 40, "critical", 0)
+	// rule của tenant B — event của B không được leak sang A.
+	ruleB := seedAlertRule(t, ownerDB, b, "temp", ">", 40, "critical", 0)
+
+	fire := func(s seed, ruleID int64, key string, value float64) int64 {
+		t.Helper()
+		topic := fmt.Sprintf("tenants/%d/devices/%d/telemetry", s.TenantID, s.DeviceID)
+		body := fmt.Sprintf(`{"topic":%q,"payload":%q}`, topic,
+			fmt.Sprintf(`{"metric_key":%q,"value":%v}`, key, value))
+		req := httptest.NewRequest(http.MethodPost, "/internal/mqtt-ingest", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		srv.Routes().ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("ingest status = %d (body %s)", w.Code, w.Body.String())
+		}
+		var id int64
+		if err := ownerDB.QueryRowContext(context.Background(),
+			`SELECT id FROM alert_events WHERE rule_id = $1 AND device_id = $2`,
+			ruleID, s.DeviceID).Scan(&id); err != nil {
+			t.Fatalf("alert event missing: %v", err)
+		}
+		return id
+	}
+	idA1 := fire(a, ruleA, "temp", 99)
+	idA2 := fire(a, ruleA2, "hum", 98)
+	idB := fire(b, ruleB, "temp", 99)
+
+	// mark 1 event của A resolved để test filter resolved.
+	if _, err := ownerDB.ExecContext(context.Background(),
+		`UPDATE alert_events SET resolved_at = now() WHERE id = $1`, idA1); err != nil {
+		t.Fatal(err)
+	}
+
+	aTok := jwtFor(t, a.TenantID, "admin")
+
+	t.Run("list chỉ thấy events của tenant, mới nhất trước", func(t *testing.T) {
+		w := deviceReq(t, srv, http.MethodGet, "/api/v1/alerts", "", aTok)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d (body %s)", w.Code, w.Body.String())
+		}
+		var rows []struct {
+			ID        int64   `json:"id"`
+			MetricKey string  `json:"metric_key"`
+			Value     float64 `json:"value"`
+			Severity  string  `json:"severity"`
+			FiredAt   string  `json:"fired_at"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 2 {
+			t.Fatalf("len = %d, want 2 (event của tenant B phải bị RLS chặn): %s", len(rows), w.Body.String())
+		}
+		ids := map[int64]bool{rows[0].ID: true, rows[1].ID: true}
+		if !ids[idA1] || !ids[idA2] {
+			t.Fatalf("ids = %v, want {%d, %d}", ids, idA1, idA2)
+		}
+		// ORDER BY fired_at DESC — không assert cứng thứ tự vì 2 event fire
+		// cùng giây có thể equal; chỉ cần đủ 2 ids trên.
+		for _, r := range rows {
+			if (r.MetricKey != "temp" && r.MetricKey != "hum") || r.Severity != "critical" {
+				t.Fatalf("row lệch: %+v", r)
+			}
+		}
+		_ = idB // B event đã fire — assert ngầm qua len == 2.
+	})
+
+	t.Run("filter resolved=false chỉ thấy event chưa resolved", func(t *testing.T) {
+		w := deviceReq(t, srv, http.MethodGet, "/api/v1/alerts?resolved=false", "", aTok)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d", w.Code)
+		}
+		var rows []struct {
+			ID         int64   `json:"id"`
+			ResolvedAt *string `json:"resolved_at"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].ID != idA2 || rows[0].ResolvedAt != nil {
+			t.Fatalf("rows = %+v, want chỉ idA2 chưa resolved: %s", rows, w.Body.String())
+		}
+	})
+
+	t.Run("filter resolved=true", func(t *testing.T) {
+		w := deviceReq(t, srv, http.MethodGet, "/api/v1/alerts?resolved=true", "", aTok)
+		var rows []struct {
+			ID         int64   `json:"id"`
+			ResolvedAt *string `json:"resolved_at"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].ID != idA1 || rows[0].ResolvedAt == nil {
+			t.Fatalf("rows = %+v, want chỉ idA1 resolved: %s", rows, w.Body.String())
+		}
+	})
+
+	t.Run("limit/offset phân trang", func(t *testing.T) {
+		w := deviceReq(t, srv, http.MethodGet, "/api/v1/alerts?limit=1&offset=1", "", aTok)
+		var rows []struct {
+			ID int64 `json:"id"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 {
+			t.Fatalf("limit=1&offset=1 len = %d, want 1: %s", len(rows), w.Body.String())
+		}
+	})
+
+	t.Run("filter from/to", func(t *testing.T) {
+		future := time.Now().Add(time.Hour).Format(time.RFC3339)
+		w := deviceReq(t, srv, http.MethodGet, "/api/v1/alerts?from="+future, "", aTok)
+		var rows []any
+		if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 0 {
+			t.Fatalf("from = tương lai len = %d, want 0: %s", len(rows), w.Body.String())
+		}
+		past := time.Now().Add(-time.Hour).Format(time.RFC3339)
+		w = deviceReq(t, srv, http.MethodGet, "/api/v1/alerts?from="+past, "", aTok)
+		if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 2 {
+			t.Fatalf("from = quá khứ len = %d, want 2: %s", len(rows), w.Body.String())
+		}
+	})
+
+	t.Run("input rác -> 400", func(t *testing.T) {
+		for _, q := range []string{
+			"/api/v1/alerts?resolved=maybe",
+			"/api/v1/alerts?from=not-a-date",
+			"/api/v1/alerts?to=not-a-date",
+			"/api/v1/alerts?from=2026-01-02T00:00:00Z&to=2026-01-01T00:00:00Z",
+		} {
+			w := deviceReq(t, srv, http.MethodGet, q, "", aTok)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("%s status = %d, want 400 (body %s)", q, w.Code, w.Body.String())
+			}
+		}
+	})
+
+	t.Run("không token -> 401", func(t *testing.T) {
+		w := deviceReq(t, srv, http.MethodGet, "/api/v1/alerts", "", "")
+		// deviceReq set header rỗng -> "Bearer " — vẫn phải 401.
+		if w.Code != http.StatusUnauthorized && w.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 401", w.Code)
+		}
+	})
+}

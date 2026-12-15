@@ -103,3 +103,13 @@ func TestDeviceRoutesRegistered(t *testing.T) {
 		t.Fatalf("status = %d, want 401 (route phải tồn tại sau adminOnly())", w.Code)
 	}
 }
+
+// TestAlertListRouteRegistered: GET /api/v1/alerts phải đi qua authed
+// middleware — không token → 401 (route tồn tại, chạm DB sẽ panic nên đây
+// là đường verify duy nhất ở unit level).
+func TestAlertListRouteRegistered(t *testing.T) {
+	srv := newUnitServer()
+	if w := doReq(srv, http.MethodGet, "/api/v1/alerts", "", ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", w.Code)
+	}
+}

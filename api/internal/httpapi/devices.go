@@ -48,7 +48,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/devices/{id}/measurements", s.authed(s.listMeasurements))
 	mux.HandleFunc("GET /api/v1/devices/{id}/aggregate", s.authed(s.listAggregate))
 
-	// Alerts (SPEC §7): ack alert event
+	// Alerts (SPEC §7/§8): list lịch sử, ack, SSE stream
+	mux.HandleFunc("GET /api/v1/alerts", s.authed(s.handleListAlerts))
 	mux.HandleFunc("PATCH /api/v1/alerts/{id}", s.adminOnly(s.handleAckAlert))
 	mux.HandleFunc("GET /api/v1/alerts/stream", s.authed(s.handleAlertStream))
 

@@ -3,6 +3,15 @@
 ## [Unreleased]
 
 ### Added
+- api: `GET /api/v1/alerts` — lịch sử alert events của tenant (SPEC §7/§8):
+  `limit` (mặc định 50, max 200) / `offset`, filter `resolved=true|false`,
+  `from`/`to` RFC3339 trên `fired_at`; RLS cô lập tenant qua `withTenant`.
+  Test: unit `TestAlertListRouteRegistered`, integration
+  `TestListAlertsHistory` (2 tenant, dedupe per-rule, filter resolved,
+  phân trang, từ/ngày, input rác → 400, không token → 401).
+- api: `openapi.yaml` khai báo 3 paths alerts: `/alerts` (list),
+  `/alerts/{id}` (patch ack — 200/404/409), `/alerts/stream` (SSE; ghi chú
+  EventSource không set được header nên query-param token chưa hỗ trợ).
 - api: unit test `internal/httpapi/devices_test.go` — middleware CRUD devices (SPEC §5): 6 route không token/token hỏng → 401; 4 write route role viewer → 403 (chặn trước khi chạm DB).
 - api: integration `TestDeviceCRUDEndToEnd` — full round-trip SPEC §5 Devices: create 201 (token chỉ trả 1 lần, DB lưu hash), get/list cô lập tenant (không leak device tenant khác), patch đổi tên, rotate-token (hash cũ revoked, hash mới active), delete 204 + device_tokens cascade, cross-tenant get/patch → 404.
 

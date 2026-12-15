@@ -111,3 +111,33 @@ paths:
       summary: Aggregate 1h (≤365 ngày)
       responses:
         "200": { description: mảng buckets }
+  /alerts:
+    get:
+      summary: Lịch sử alert events của tenant (alert history)
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 200 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+        - { name: resolved, in: query, description: 'true/false; bỏ qua = tất cả', schema: { type: string } }
+        - { name: from, in: query, description: 'RFC3339, fired_at >= from', schema: { type: string, format: date-time } }
+        - { name: to, in: query, description: 'RFC3339, fired_at < to', schema: { type: string, format: date-time } }
+      responses:
+        '200': { description: mảng alert events, mới nhất trước }
+        '400': { description: resolved/from/to sai format }
+  /alerts/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    patch:
+      summary: Ack alert event (admin) — ack BẤT BIẾN, ack đầu tiên thắng
+      responses:
+        '200': { description: ok }
+        '404': { description: event không tồn tại trong tenant }
+        '409': { description: 'đã ack rồi — body kèm acknowledged_by/acknowledged_at hiện tại' }
+  /alerts/stream:
+    get:
+      summary: SSE stream alert realtime per tenant (SPEC §8)
+      description: >-
+        Kênh text/event-stream. EventSource của browser không set được header
+        Authorization nên v1 yêu cầu client tự đóng gói (fetch-stream) —
+        query-param token chưa hỗ trợ (cân nhắc token lọt access log).
+      responses:
+        '200': { description: 'text/event-stream, event: alert' }
