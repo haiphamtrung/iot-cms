@@ -2,6 +2,7 @@ package alert
 
 import (
 	"sync"
+	"sync/atomic"
 )
 
 // Event là payload 1 alert event mới, push qua Hub tới SSE stream của tenant.
@@ -25,7 +26,8 @@ type Event struct {
 type Hub struct {
 	mu          sync.RWMutex
 	subscribers map[int64]map[chan Event]struct{} // tenantID -> subs
-	Dropped     int64                             // tổng event drop (test/diagnostics)
+	// dropped là counter đọc/ghi từ nhiều goroutine — atomic, không cần lock.
+	dropped atomic.Int64
 }
 
 // NewHub tạo Hub trống.
@@ -59,7 +61,8 @@ func (h *Hub) Subscribe(tenantID int64) (<-chan Event, func()) {
 }
 
 // Publish gửi event tới mọi subscriber của tenant. Không bao giờ block:
-// subscriber buffer đầy thì drop event đó.
+// subscriber buffer đầy thì drop event đó (counter atomic — trước đây
+// Dropped++ dưới RLock là data race khi nhiều publisher).
 func (h *Hub) Publish(tenantID int64, ev Event) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
@@ -67,7 +70,13 @@ func (h *Hub) Publish(tenantID int64, ev Event) {
 		select {
 		case ch <- ev:
 		default:
-			h.Dropped++
+			h.dropped.Add(1)
 		}
 	}
+}
+
+// DroppedCount trả về tổng số event đã drop vì subscriber buffer đầy
+// (test/diagnostics).
+func (h *Hub) DroppedCount() int64 {
+	return h.dropped.Load()
 }

@@ -7,6 +7,17 @@
 - api: integration `TestDeviceCRUDEndToEnd` — full round-trip SPEC §5 Devices: create 201 (token chỉ trả 1 lần, DB lưu hash), get/list cô lập tenant (không leak device tenant khác), patch đổi tên, rotate-token (hash cũ revoked, hash mới active), delete 204 + device_tokens cascade, cross-tenant get/patch → 404.
 
 ### Fixed
+- api: ack alert (PATCH `/api/v1/alerts/{id}`) giờ BẤT BIẾN — UPDATE chỉ chạy
+  khi `acknowledged_at IS NULL`; ack lại event đã ack → 409 kèm
+  `acknowledged_by`/`acknowledged_at` hiện tại thay vì ghi đè dấu vết người
+  ack đầu (WHERE cũ `acknowledged_at < now()` luôn đúng nên ack lần 2 ghi đè
+  `acknowledged_by`/`acknowledged_at`, comment "idempotent no-op" sai).
+- api: `handleAckAlert` kiểm tra lỗi `strconv.ParseInt` tường minh (trước đây
+  bỏ qua error rồi mới check `id <= 0`); user đã bị xóa mà JWT còn hạn khi ack
+  → FK 23503 map sang 409 thay vì 500.
+- api: `Hub.Dropped++` dưới RLock là data race khi nhiều goroutine publish —
+  đổi sang `atomic.Int64` + `DroppedCount()`; test race
+  `TestHubPublishRace` (100 goroutine publish vào buffer đầy).
 - api: `listDevices` query `devices` trực tiếp bằng appDB không SET tenant ctx
   → RLS fail-closed (0 rows) hoặc leak rows tenant khác nếu ctx sót từ pooled
   connection. Giờ đi qua `withTenant` (SPEC §3), cùng pattern `listMeasurements`.

@@ -873,13 +873,78 @@ func TestAckAlertEvent(t *testing.T) {
 		t.Fatal("acknowledged_at IS NULL, want NOT NULL")
 	}
 
-	// ack idempotent — lần 2 vẫn 200
+	// FK acknowledged_by REFERENCES users(id): user đã bị xóa mà JWT còn
+	// hạn -> UPDATE dính 23503 -> handler phải trả 409, không phải 500.
+	var ghostID int64
+	if err := ownerDB.QueryRowContext(context.Background(),
+		`INSERT INTO users (tenant_id, email, password_hash, role) VALUES ($1, $2, $3, 'viewer') RETURNING id`,
+		s.TenantID, base+"-ghost@example.com", auth.HashToken("pw-ghost")).Scan(&ghostID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ownerDB.ExecContext(context.Background(), `DELETE FROM users WHERE id = $1`, ghostID); err != nil {
+		t.Fatal(err)
+	}
+	jwtTokGhost, err := auth.SignJWT([]byte("integration-test-secret!!"), auth.Claims{
+		Sub:      ghostID,
+		TenantID: s.TenantID,
+		Role:     "admin",
+	}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// event đã ack bởi user đầu: ack lại (kể cả bởi user deleted) -> 409.
 	req = httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/api/v1/alerts/%d", eventID), strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+jwtTokGhost)
+	w = httptest.NewRecorder()
+	srv.Routes().ServeHTTP(w, req)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("re-ack status = %d, want 409 (body %s)", w.Code, w.Body.String())
+	}
+	var conflict struct {
+		Error          string `json:"error"`
+		ID             int64  `json:"id"`
+		AcknowledgedBy int64  `json:"acknowledged_by"`
+		AcknowledgedAt string `json:"acknowledged_at"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &conflict); err != nil {
+		t.Fatalf("conflict body not JSON: %v (%s)", err, w.Body.String())
+	}
+	if conflict.AcknowledgedBy != s.UserID || conflict.ID != eventID {
+		t.Fatalf("conflict body = %+v, want acknowledged_by=%d id=%d", conflict, s.UserID, eventID)
+	}
+	if conflict.AcknowledgedAt == "" {
+		t.Fatal("conflict body acknowledged_at is empty")
+	}
+	// DB giữ nguyên ack user đầu — re-ack không ghi đè.
+	var (
+		ackedBy2 int64
+		ackedAt2 sql.NullTime
+	)
+	if err := ownerDB.QueryRowContext(context.Background(),
+		`SELECT acknowledged_by, acknowledged_at FROM alert_events WHERE id = $1`,
+		eventID).Scan(&ackedBy2, &ackedAt2); err != nil {
+		t.Fatal(err)
+	}
+	if ackedBy2 != s.UserID || !ackedAt2.Valid || !ackedAt2.Time.Equal(ackedAt.Time) {
+		t.Fatalf("re-ack đổi dấu vết: by=%d at=%v (want by=%d at=%v)", ackedBy2, ackedAt2, s.UserID, ackedAt)
+	}
+
+	// event không tồn tại -> 404
+	req = httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/api/v1/alerts/%d", eventID+99999), strings.NewReader(`{}`))
 	req.Header.Set("Authorization", "Bearer "+jwtTok)
 	w = httptest.NewRecorder()
 	srv.Routes().ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("re-ack status = %d, want 200 (body %s)", w.Code, w.Body.String())
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("ack missing event status = %d, want 404 (body %s)", w.Code, w.Body.String())
+	}
+
+	// id rác -> 400 (parse error tường minh)
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/alerts/abc", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+jwtTok)
+	w = httptest.NewRecorder()
+	srv.Routes().ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("ack junk id status = %d, want 400", w.Code)
 	}
 
 	// event của tenant khác -> 404 (RLS không thấy)
