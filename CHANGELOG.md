@@ -4,6 +4,13 @@
 
 ### Added
 
+- **Alert offline/online (SPEC §7)**: rule offline qua sentinel
+  `metric_key='__offline__'` (migration `0005_alert_rule_kind`: op/threshold
+  nullable). Sweeper nền quét mỗi phút: device có telemetry quá cửa sổ 5 phút
+  chưa có alert mở → fire; device chưa từng gửi không fire. Engine set
+  `resolved_at` khi telemetry trở lại (resolve trong cùng tx RLS với evaluate,
+  push SSE). Test: unit `TestOfflineCandidatesSQL`,
+  `TestSweeperDefaults`; integration `TestOfflineAlertLifecycle`.
 - **Trạng thái device (list + detail)**: `GET /devices` và `GET /devices/:id` trả thêm
   `status` (online|offline|unknown) + `last_seen`. Không thêm cột — derive từ telemetry
   mới nhất (`max(ts)` trong measurements): online nếu trong cửa sổ 5 phút, offline nếu quá,

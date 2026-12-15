@@ -150,5 +150,8 @@ paths:
         trả {ticket, expires_at}, dùng GET /alerts/stream?ticket=... (ticket
         random 256-bit, TTL ~30s, single-use). JWT thật không được đưa vào
         query param (lọt access log/Referer).
+        Event `alert` cho cả fire lẫn resolve: rule offline (`__offline__`,
+        SPEC §7) — sweeper nền fire khi device mất telemetry quá 5 phút,
+        engine set resolved khi telemetry trở lại.
       responses:
         '200': { description: 'text/event-stream, event: alert' }

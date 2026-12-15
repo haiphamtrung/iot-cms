@@ -23,6 +23,10 @@ import (
 	"github.com/haiphamtrung/iot-cms/api/internal/mqtt"
 )
 
+// OfflineWindow là cửa sổ im lặng telemetry để coi device offline — dùng
+// chung với deriveStatus bên httpapi (5 phút).
+const OfflineWindow = 5 * time.Minute
+
 // Engine evaluate rules cho một tenant.
 type Engine struct {
 	DB  *sql.DB // role iotcms_app (RLS) — mọi query bọc tenant ctx
@@ -55,10 +59,21 @@ func (e *Engine) Evaluate(ctx context.Context, tenantID, deviceID int64, ms []mq
 		return 0, nil, nil
 	}
 	err = db.InTx(ctx, e.DB, tenantID, func(tx *sql.Tx) error {
-		var err error
+		// Telemetry trở lại: đóng alert offline đang mở của device (SPEC §7
+		// online-resolve) TRƯỚC khi evaluate rules mới.
+		resolved, err := e.resolveOfflines(ctx, tx, tenantID, deviceID, OfflineWindow)
+		if err != nil {
+			return err
+		}
+		for _, ev := range resolved {
+			log.Printf("alert resolved (offline): tenant=%d device=%d rule=%d event=%d",
+				tenantID, deviceID, ev.RuleID, ev.ID)
+			events = append(events, ev)
+		}
 		for _, m := range ms {
 			var n int
 			var evs []Event
+			var err error
 			n, evs, err = e.evaluateOne(ctx, tx, tenantID, deviceID, m)
 			if err != nil {
 				return err

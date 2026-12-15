@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
 
@@ -31,6 +32,11 @@ func main() {
 		}
 	}
 	srv := httpapi.NewServer(appDB, ownerDB, cfg.JWTSecret, cfg.JWTTTL, cfg.IngestSecret)
+
+	// Offline sweeper (SPEC §7): goroutine nền quét device mất telemetry.
+	sweepCtx, stopSweep := context.WithCancel(context.Background())
+	defer stopSweep()
+	go srv.Sweeper().Start(sweepCtx)
 
 	log.Printf("iot-cms api listening on %s", cfg.HTTPAddr)
 	if err := http.ListenAndServe(cfg.HTTPAddr, srv.Routes()); err != nil {

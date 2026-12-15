@@ -171,6 +171,9 @@ ack: `tenants/{tenant_id}/devices/{device_id}/cmd/ack` (device → API).
   sở `measurements`; migration tạm `DISABLE` rồi `ENABLE` lại RLS trên
   `measurements` quanh câu CREATE MATERIALIZED VIEW (TimescaleDB từ chối tạo
   CAggregate trên hypertable đã enable RLS).
+- `0005_alert_rule_kind`: cho phép rule offline — `alert_rules.op` và
+  `threshold` đổi `NOT NULL` → nullable (rule offline không có phép so sánh
+  giá trị), kèm COMMENT. Down: xoá rule `__offline__` rồi SET NOT NULL lại.
 - Image TimescaleDB cố định: `timescale/timescaledb:2.25.2-pg16` (pinned, không
   `latest`) — hành vi mặc định columnstore của image đổi theo version, phải chốt tag.
 - Mỗi migration có cặp up/down.
@@ -178,8 +181,24 @@ ack: `tenants/{tenant_id}/devices/{device_id}/cmd/ack` (device → API).
 ## 7. Alerting (Phase 2, schema có sẵn từ Phase 1)
 
 - `alert_rules`: threshold per-metric (op >/>=/</<=), severity info/warn/critical, `min_interval_seconds` mặc định 900 chống spam, `device_id` NULL = áp mọi device.
-- `alert_events`: fire/resolve/ack; alert offline/online dùng cùng bảng (rule kind `offline`).
+- `alert_events`: fire/resolve/ack; alert offline dùng cùng bảng.
 - Alert engine: consume MQTT telemetry → evaluate rules in-memory (reload khi rules đổi) → insert event + push + SSE.
+- **Rule offline (đã implement)**: không dùng cột `kind` — rule offline là row
+  `alert_rules` với sentinel `metric_key = '__offline__'` (op/threshold NULL,
+  migration 0005). Event offline ghi `metric_key='__offline__', value=0,
+  threshold=0`.
+  - **Sweeper** (`internal/alert/sweeper.go`, goroutine nền trong main): mỗi
+    phút quét các tenant có rule offline enabled; device có `max(ts)` telemetry
+    quá cửa sổ 5 phút (`OfflineWindow` — cùng cửa sổ derive status) và chưa có
+    event mở thì fire. Device chưa từng gửi telemetry không bị coi offline
+    (`max(ts)` NULL). Dedupe qua event `resolved_at IS NULL` (cùng cơ chế với
+    engine threshold).
+  - **Resolve**: mỗi lần telemetry đến (`Engine.Evaluate` trong cùng tx RLS),
+    các event offline đang mở của device đó được set `resolved_at = now()`
+    (= online trở lại) và push SSE như event fire mới.
+  - Test: unit `TestOfflineCandidatesSQL`/`TestSweeperDefaults` (assert bất biến
+    SQL + cấu hình), integration `TestOfflineAlertLifecycle` (offline → fire →
+    dedupe → telemetry trở lại → resolved; device chưa từng gửi không fire).
 
 ## 8. Realtime & push (Phase 2–4)
 

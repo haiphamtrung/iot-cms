@@ -148,6 +148,9 @@ func migrateShared(ownerDSN string) error {
 			return fmt.Errorf("migration: %w", err)
 		}
 	}
+	if _, err := adm.ExecContext(ctx, migs[4]); err != nil {
+		return fmt.Errorf("migration 0005: %w", err)
+	}
 	for _, stmt := range splitStatements(migs[3]) {
 		if _, err := adm.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("migration 0004: %w", err)
@@ -275,7 +278,7 @@ func readFile(p string) ([]byte, error) {
 	return os.ReadFile(p)
 }
 
-// readMigrationsFiles đọc 4 file migration.up.sql (bản không cần *testing.T,
+// readMigrationsFiles đọc 5 file migration.up.sql (bản không cần *testing.T,
 // dùng cho migrateShared chạy trong sync.Once).
 func readMigrationsFiles() ([]string, error) {
 	var out []string
@@ -284,6 +287,7 @@ func readMigrationsFiles() ([]string, error) {
 		"../../migrations/0002_timescale.up.sql",
 		"../../migrations/0003_rls.up.sql",
 		"../../migrations/0004_cagg.up.sql",
+		"../../migrations/0005_alert_rule_kind.up.sql",
 	} {
 		b, err := readFile(f)
 		if err != nil {
@@ -1711,4 +1715,127 @@ func TestListAlertsHistory(t *testing.T) {
 			t.Fatalf("status = %d, want 401", w.Code)
 		}
 	})
+}
+
+// seedOfflineRule: rule offline (sentinel metric_key __offline__, op/threshold
+// NULL — schema 0005 cho phép).
+func seedOfflineRule(t *testing.T, ownerDB *sql.DB, s seed, severity string) int64 {
+	t.Helper()
+	var id int64
+	if err := ownerDB.QueryRowContext(context.Background(),
+		`INSERT INTO alert_rules (tenant_id, device_id, metric_key, severity, min_interval_seconds)
+		 VALUES ($1, $2, '__offline__', $3, 0) RETURNING id`,
+		s.TenantID, s.DeviceID, severity).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// insertMeasurementAt: measurement với ts tuỳ chọn (offline test cần ts quá
+// cửa sổ 5 phút).
+func insertMeasurementAt(t *testing.T, ownerDB *sql.DB, s seed, key string, v float64, ts time.Time) {
+	t.Helper()
+	if _, err := ownerDB.ExecContext(context.Background(),
+		`INSERT INTO measurements (tenant_id, device_id, metric_key, value, ts) VALUES ($1, $2, $3, $4, $5)`,
+		s.TenantID, s.DeviceID, key, v, ts); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func ingestTelemetry(t *testing.T, srv *httpapi.Server, s seed, metric string, v float64) {
+	t.Helper()
+	topic := fmt.Sprintf("tenants/%d/devices/%d/telemetry", s.TenantID, s.DeviceID)
+	body := fmt.Sprintf(`{"topic":%q,"payload":%q}`, topic, fmt.Sprintf(`{"metric_key":%q,"value":%v}`, metric, v))
+	req := httptest.NewRequest(http.MethodPost, "/internal/mqtt-ingest", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("ingest status = %d, want 200 (body %s)", w.Code, w.Body.String())
+	}
+}
+
+// TestOfflineAlertLifecycle (SPEC §7): offline → sweeper fire alert mở →
+// telemetry trở lại → engine set resolved_at. Lifecycle đầy đủ:
+//  1. rule offline + telemetry cũ (quá cửa sổ 5 phút) → sweepTenant fire 1
+//     event mở (metric_key __offline__, resolved_at NULL).
+//  2. sweep lần 2 dedupe — không fire thêm khi event còn mở.
+//  3. ingest telemetry mới → Evaluate resolve event mở (resolved_at NOT NULL)
+//     và push SSE.
+//  4. device chưa từng gửi telemetry không bị fire.
+func TestOfflineAlertLifecycle(t *testing.T) {
+	appDB, ownerDB := startTimescale(t)
+	base := "offline-" + strings.ToLower(uuid.NewString()[:8])
+	s := seedTenant(t, ownerDB, base)
+	srv := newTestServer(t, appDB, ownerDB)
+	ruleID := seedOfflineRule(t, ownerDB, s, "critical")
+	ctx := context.Background()
+
+	// 1. telemetry cũ quá cửa sổ → offline.
+	insertMeasurementAt(t, ownerDB, s, "temp", 20, time.Now().UTC().Add(-time.Hour))
+
+	sweeper := srv.Sweeper()
+	fired, events, err := sweeper.SweepTenant(ctx, s.TenantID)
+	if err != nil {
+		t.Fatalf("sweepTenant: %v", err)
+	}
+	if fired != 1 {
+		t.Fatalf("fired = %d, want 1", fired)
+	}
+	if len(events) != 1 || events[0].RuleID != ruleID || events[0].DeviceID != s.DeviceID || events[0].MetricKey != "__offline__" {
+		t.Fatalf("event = %+v, want rule %d device %d metric __offline__", events, ruleID, s.DeviceID)
+	}
+	var openID int64
+	if err := ownerDB.QueryRowContext(ctx,
+		`SELECT id FROM alert_events WHERE rule_id = $1 AND device_id = $2 AND resolved_at IS NULL`,
+		ruleID, s.DeviceID).Scan(&openID); err != nil {
+		t.Fatalf("open event missing: %v", err)
+	}
+
+	// 2. sweep lại — event còn mở thì dedupe, không fire thêm.
+	fired, _, err = sweeper.SweepTenant(ctx, s.TenantID)
+	if err != nil {
+		t.Fatalf("sweepTenant 2: %v", err)
+	}
+	if fired != 0 {
+		t.Fatalf("fired lần 2 = %d, want 0 (dedupe event mở)", fired)
+	}
+
+	// 3. telemetry trở lại → engine resolve event offline đang mở.
+	// Engine chạy trong cùng process, cùng server — gọi trực tiếp để assert
+	// resolve độc lập với đường webhook.
+	ingestTelemetry(t, srv, s, "temp", 21)
+	var resolvedAt *time.Time
+	if err := ownerDB.QueryRowContext(ctx,
+		`SELECT resolved_at FROM alert_events WHERE id = $1`, openID).Scan(&resolvedAt); err != nil {
+		t.Fatal(err)
+	}
+	if resolvedAt == nil {
+		t.Fatal("resolved_at IS NULL, want NOT NULL sau telemetry trở lại")
+	}
+
+	// 4. device chưa từng gửi telemetry không bị coi offline.
+	var dev2 int64
+	if err := ownerDB.QueryRowContext(ctx,
+		`INSERT INTO devices (tenant_id, name) VALUES ($1, 'dev-never') RETURNING id`,
+		s.TenantID).Scan(&dev2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ownerDB.ExecContext(ctx,
+		`INSERT INTO alert_rules (tenant_id, device_id, metric_key, severity, min_interval_seconds)
+		 VALUES ($1, $2, '__offline__', 'warn', 0)`, s.TenantID, dev2); err != nil {
+		t.Fatal(err)
+	}
+	fired, _, err = sweeper.SweepTenant(ctx, s.TenantID)
+	if err != nil {
+		t.Fatalf("sweepTenant 3: %v", err)
+	}
+	var n int
+	if err := ownerDB.QueryRowContext(ctx,
+		`SELECT count(*) FROM alert_events WHERE device_id = $1`, dev2).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 || fired != 0 {
+		t.Fatalf("never-seen device: fired = %d, events = %d, want 0/0", fired, n)
+	}
 }

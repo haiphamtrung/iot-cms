@@ -19,15 +19,21 @@ type Server struct {
 	ownerDB      *sql.DB // role owner — chỉ dùng cho login query + internal MQTT auth/ACL/ingest (không tenant ctx)
 	jwtSecret    []byte
 	jwtTTL       time.Duration
-	ingestSecret string        // shared secret webhook /internal/mqtt-ingest (rỗng = tắt)
-	alerts       *alert.Engine // nil = tắt alert engine
-	hub          *alert.Hub    // SSE bus per tenant
+	ingestSecret string         // shared secret webhook /internal/mqtt-ingest (rỗng = tắt)
+	alerts       *alert.Engine  // nil = tắt alert engine
+	hub          *alert.Hub     // SSE bus per tenant
+	sweeper      *alert.Sweeper // scanner offline (SPEC §7) — main Start
 }
 
 func NewServer(appDB, ownerDB *sql.DB, jwtSecret []byte, jwtTTL time.Duration, ingestSecret string) *Server {
 	hub := alert.NewHub()
-	return &Server{appDB: appDB, ownerDB: ownerDB, jwtSecret: jwtSecret, jwtTTL: jwtTTL, ingestSecret: ingestSecret, alerts: alert.NewEngine(appDB).WithHub(hub), hub: hub}
+	sweeper := alert.NewSweeper(ownerDB, appDB).WithHub(hub)
+	return &Server{appDB: appDB, ownerDB: ownerDB, jwtSecret: jwtSecret, jwtTTL: jwtTTL, ingestSecret: ingestSecret, alerts: alert.NewEngine(appDB).WithHub(hub), hub: hub, sweeper: sweeper}
 }
+
+// Sweeper trả sweeper offline để main.go chạy nền (Start(ctx)). Nil-check
+// không cần — NewServer luôn tạo.
+func (s *Server) Sweeper() *alert.Sweeper { return s.sweeper }
 
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
