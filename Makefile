@@ -14,8 +14,13 @@ build:
 lint:
 	cd api && go vet ./...
 
-verify: lint test test-integration
+verify: lint test test-integration e2e-smoke
 	cd api && go build -o /tmp/iot-cms-server ./cmd/server
+
+# E2E smoke (SPEC §9/§10.1): compose đầy đủ + MQTT thật. Cần docker daemon.
+# CI chạy bản tương đương trong .github/workflows/e2e.yml.
+e2e-smoke:
+	sh scripts/e2e-smoke.sh
 
 compose-up:
 	cd deploy && docker compose up -d --build

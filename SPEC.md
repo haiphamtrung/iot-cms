@@ -223,7 +223,7 @@ Quy ước commit/tag: `git -c user.email=... -c user.name=...`, tag semver `vX.
 |---|---|---|---|
 | Unit | Logic không cần DB: parse username `{t}:{d}`, match topic pattern, JWT sign/verify | `go test ./...` (mặc định, không cần tag) | CI mọi push, `make test` |
 | Integration | RLS + `/internal/mqtt-auth` + `/internal/mqtt-acl` + repo queries | `go test -tags integration ./...` với **testcontainers** TimescaleDB (hoặc CI service container) | CI + `make verify` |
-| E2E smoke | Compose đầy đủ (EMQX wiring thật): connect token đúng/sai, publish đúng/sai topic | script trong `make verify` | local/staging, không bắt buộc CI |
+| E2E smoke | Compose đầy đủ (EMQX wiring thật): connect token đúng/sai, publish đúng/sai topic, webhook secret đúng/sai | `scripts/e2e-smoke.sh` qua `make verify` | local/staging + `make verify` (CI chạy bản tương đương trong e2e.yml) |
 
 - Test RLS **phải** dùng Postgres thật + role `iotcms_app`; không mock DB vì RLS là hành vi
   của Postgres. Case bắt buộc: cô lập đọc theo tenant (`measurements` và các bảng

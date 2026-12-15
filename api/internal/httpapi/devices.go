@@ -178,14 +178,13 @@ func (s *Server) createDevice(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getDevice(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad id")
+	id, ok := parsePathID(w, r)
+	if !ok {
 		return
 	}
 	var name string
 	var createdAt time.Time
-	err = withTenant(r.Context(), s.appDB, claimsFrom(r).TenantID, func(q queryer) error {
+	err := withTenant(r.Context(), s.appDB, claimsFrom(r).TenantID, func(q queryer) error {
 		return q.QueryRowContext(r.Context(),
 			`SELECT name, created_at FROM devices WHERE id = $1`, id).Scan(&name, &createdAt)
 	})
@@ -197,7 +196,10 @@ func (s *Server) getDevice(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) patchDevice(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	id, ok := parsePathID(w, r)
+	if !ok {
+		return
+	}
 	var req struct {
 		Name string `json:"name"`
 	}
@@ -223,7 +225,10 @@ func (s *Server) patchDevice(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	id, ok := parsePathID(w, r)
+	if !ok {
+		return
+	}
 	err := withTenant(r.Context(), s.appDB, claimsFrom(r).TenantID, func(q queryer) error {
 		res, err := q.ExecContext(r.Context(), `DELETE FROM devices WHERE id = $1`, id)
 		if err != nil {
@@ -242,7 +247,10 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) rotateToken(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	id, ok := parsePathID(w, r)
+	if !ok {
+		return
+	}
 	claims := claimsFrom(r)
 	// device phải thuộc tenant (RLS check qua SELECT trước)
 	var exists bool
@@ -286,7 +294,10 @@ func insertDeviceToken(ctx context.Context, q queryer, tenantID, deviceID int64,
 // ---- measurements ----
 
 func (s *Server) listMeasurements(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	id, ok := parsePathID(w, r)
+	if !ok {
+		return
+	}
 	qry := r.URL.Query()
 	limit, _ := strconv.Atoi(qry.Get("limit"))
 	if limit <= 0 || limit > 1000 {
@@ -341,6 +352,18 @@ func (s *Server) listMeasurements(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---- helpers ----
+
+// parsePathID đọc {id} từ path. id rác (không phải số, <= 0) → 400 — cùng
+// cách getDevice/listAggregate/ack alert đã làm. Bỏ qua error sẽ để id=0
+// lọt xuống query và trả 404 sai ngữ nghĩa (bad input ≠ not found).
+func parsePathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "bad id")
+		return 0, false
+	}
+	return id, true
+}
 
 type queryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row

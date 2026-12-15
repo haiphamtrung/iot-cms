@@ -104,6 +104,36 @@ func TestDeviceRoutesRegistered(t *testing.T) {
 	}
 }
 
+// TestBadDeviceIDReturns400: id trong path rác (không phải số dương) phải
+// trả 400 TRƯỚC khi chạm DB — không được để id=0 lọt xuống query trả 404
+// sai ngữ nghĩa. Server DB nil: nếu handler chạm DB sẽ panic, nên 400 là
+// chứng minh parsePathID chặn sớm.
+func TestBadDeviceIDReturns400(t *testing.T) {
+	srv := newUnitServer()
+	adminTok := signToken(t, 1, "admin")
+	cases := []struct {
+		method, url string
+	}{
+		{http.MethodGet, "/api/v1/devices/abc"},
+		{http.MethodGet, "/api/v1/devices/0"},
+		{http.MethodGet, "/api/v1/devices/-3"},
+		{http.MethodGet, "/api/v1/devices/99999999999999999999"}, // overflow
+		{http.MethodPatch, "/api/v1/devices/abc"},
+		{http.MethodDelete, "/api/v1/devices/abc"},
+		{http.MethodPost, "/api/v1/devices/abc/rotate-token"},
+		{http.MethodGet, "/api/v1/devices/abc/measurements"},
+		{http.MethodGet, "/api/v1/devices/abc/aggregate"},
+	}
+	for _, c := range cases {
+		t.Run(c.method+" "+c.url, func(t *testing.T) {
+			w := doReq(srv, c.method, c.url, `{"name":"x"}`, adminTok)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400 (body %s)", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
 // TestAlertListRouteRegistered: GET /api/v1/alerts phải đi qua authed
 // middleware — không token → 401 (route tồn tại, chạm DB sẽ panic nên đây
 // là đường verify duy nhất ở unit level).

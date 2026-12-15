@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 ### Added
+- api: handler devices dùng chung `parsePathID` — path `{id}` rác (không phải
+  số, <= 0, overflow) → 400 thay vì để `id=0` lọt xuống query trả 404 sai ngữ
+  nghĩa (phát hiện khi rà soát Phase 1). Test: `TestBadDeviceIDReturns400`.
 - Chốt thiết kế auth cho SSE `/api/v1/alerts/stream` (SPEC §8, chưa code):
   header `Authorization: Bearer` giữ làm kênh chính cho native (Android
   okhttp-sse, iOS URLSession bytes); thêm ticket ngắn hạn cho web EventSource
@@ -22,6 +25,12 @@
 - api: integration `TestDeviceCRUDEndToEnd` — full round-trip SPEC §5 Devices: create 201 (token chỉ trả 1 lần, DB lưu hash), get/list cô lập tenant (không leak device tenant khác), patch đổi tên, rotate-token (hash cũ revoked, hash mới active), delete 204 + device_tokens cascade, cross-tenant get/patch → 404.
 
 ### Fixed
+- E2E smoke test local: `scripts/e2e-smoke.sh` nối vào `make verify`
+  (SPEC §9/§10.1) — compose timescale+api+emqx thật, migrations qua helper Go,
+  render emqx.conf, seed tenant/device/token, probe webhook secret đúng 200 /
+  sai 401, MQTT token đúng allow + token sai refuse, publish 2 metrics qua
+  bridge → assert 2 rows measurements; cleanup `compose down -v` ở cuối.
+  Logic bám theo `.github/workflows/e2e.yml` (một nguồn, khác môi trường chạy).
 - api: ack alert (PATCH `/api/v1/alerts/{id}`) giờ BẤT BIẾN — UPDATE chỉ chạy
   khi `acknowledged_at IS NULL`; ack lại event đã ack → 409 kèm
   `acknowledged_by`/`acknowledged_at` hiện tại thay vì ghi đè dấu vết người
