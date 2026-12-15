@@ -136,8 +136,11 @@ paths:
     get:
       summary: SSE stream alert realtime per tenant (SPEC §8)
       description: >-
-        Kênh text/event-stream. EventSource của browser không set được header
-        Authorization nên v1 yêu cầu client tự đóng gói (fetch-stream) —
-        query-param token chưa hỗ trợ (cân nhắc token lọt access log).
+        Kênh text/event-stream. Xác thực qua header Authorization: Bearer
+        (client native set header OK). Web EventSource không set được header —
+        sẽ hỗ trợ ticket ngắn hạn: POST /api/v1/alerts/stream-ticket (authed)
+        trả {ticket, expires_at}, dùng GET /alerts/stream?ticket=... (ticket
+        random 256-bit, TTL ~30s, single-use). JWT thật không được đưa vào
+        query param (lọt access log/Referer).
       responses:
         '200': { description: 'text/event-stream, event: alert' }

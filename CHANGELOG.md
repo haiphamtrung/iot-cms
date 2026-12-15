@@ -3,6 +3,12 @@
 ## [Unreleased]
 
 ### Added
+- Chốt thiết kế auth cho SSE `/api/v1/alerts/stream` (SPEC §8, chưa code):
+  header `Authorization: Bearer` giữ làm kênh chính cho native (Android
+  okhttp-sse, iOS URLSession bytes); thêm ticket ngắn hạn cho web EventSource
+  — `POST /api/v1/alerts/stream-ticket` (authed) trả `{ticket, expires_at}`
+  (random 256-bit, TTL ~30s, single-use), web dùng `GET
+  /alerts/stream?ticket=...`; JWT thật không bao giờ đưa vào query param.
 - api: `GET /api/v1/alerts` — lịch sử alert events của tenant (SPEC §7/§8):
   `limit` (mặc định 50, max 200) / `offset`, filter `resolved=true|false`,
   `from`/`to` RFC3339 trên `fired_at`; RLS cô lập tenant qua `withTenant`.
