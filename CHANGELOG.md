@@ -39,7 +39,7 @@
 - api: handler devices dùng chung `parsePathID` — path `{id}` rác (không phải
   số, <= 0, overflow) → 400 thay vì để `id=0` lọt xuống query trả 404 sai ngữ
   nghĩa (phát hiện khi rà soát Phase 1). Test: `TestBadDeviceIDReturns400`.
-- Chốt thiết kế auth cho SSE `/api/v1/alerts/stream` (SPEC §8, chưa code):
+- Chốt thiết kế auth cho SSE `/api/v1/alerts/stream` (SPEC §8, đã implement — xem mục Added phía trên):
   header `Authorization: Bearer` giữ làm kênh chính cho native (Android
   okhttp-sse, iOS URLSession bytes); thêm ticket ngắn hạn cho web EventSource
   — `POST /api/v1/alerts/stream-ticket` (authed) trả `{ticket, expires_at}`

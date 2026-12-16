@@ -407,9 +407,6 @@ func (s *Server) listMeasurements(w http.ResponseWriter, r *http.Request) {
 
 // ---- helpers ----
 
-// parsePathID đọc {id} từ path. id rác (không phải số, <= 0) → 400 — cùng
-// cách getDevice/listAggregate/ack alert đã làm. Bỏ qua error sẽ để id=0
-// lọt xuống query và trả 404 sai ngữ nghĩa (bad input ≠ not found).
 // deviceOnlineWindow: device coi là online nếu telemetry (max ts) nằm trong
 // cửa sổ này so với now(). Ngưỡng cố định theo v1 — Phase 2 (rule offline)
 // sẽ có cửa sổ riêng per-rule; khi đó cân nhắc gom về config.
@@ -432,6 +429,9 @@ func deriveStatus(lastSeen *time.Time, now time.Time) string {
 	return "offline"
 }
 
+// parsePathID đọc {id} từ path. id rác (không phải số, <= 0) → 400 — cùng
+// cách getDevice/listAggregate/ack alert đã làm. Bỏ qua error sẽ để id=0
+// lọt xuống query và trả 404 sai ngữ nghĩa (bad input ≠ not found).
 func parsePathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {

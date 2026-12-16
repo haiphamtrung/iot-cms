@@ -15,7 +15,8 @@ import (
 const OfflineKey = "__offline__"
 
 // OfflineEventZero là (value, threshold) ghi trên alert_events của rule
-// offline (cột NOT NULL nên phải có số hợp lệ; không có ý nghĩa vật lý).
+// offline (cột alert_events.value/threshold NOT NULL từ 0001 nên phải có
+// số hợp lệ; không có ý nghĩa vật lý).
 const (
 	OfflineEventValue     = 0.0
 	OfflineEventThreshold = 0.0

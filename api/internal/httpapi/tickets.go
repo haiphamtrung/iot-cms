@@ -17,7 +17,7 @@ import (
 // được. Thay vì cho phép JWT thật qua query param (lọt access log/Referer),
 // cấp ticket ngẫu nhiên 256-bit, TTL ngắn (30s), single-use:
 //
-//	POST /api/v1/alerts/stream-ticket (JWT qua header) → {ticket, expires_at}
+//	POST /api/v1/alerts/tickets (JWT qua header) → {ticket, expires_at}
 //	GET  /api/v1/alerts/stream?ticket=...              → SSE
 //
 // Ticket lọt access log cũng vô hại: hết hạn sau 30s và dùng 1 lần.
@@ -71,7 +71,7 @@ func (s *TicketStore) Consume(token string) (auth.Claims, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t, ok := s.m[token]
-	delete(s.m, token) // dù hợp lệ hay过期 đều xoá — single-use + tự dọn
+	delete(s.m, token) // dù hợp lệ hay hết hạn đều xoá — single-use + tự dọn
 	if !ok || now().After(t.expiresAt) {
 		return auth.Claims{}, false
 	}
@@ -98,7 +98,7 @@ func (s *Server) handleIssueStreamTicket(w http.ResponseWriter, r *http.Request)
 }
 
 // streamClaims trả claims cho 1 request SSE: JWT header (client native có
-// thể gửi) HOẶC query param ?ticket= (web EventSource). Ticket ưu tiên sau
+// thể gửi) HOẶC query param ?ticket= (web EventSource). Ticket ưu tiên trước
 // header; cả hai thiếu/sai → ok=false.
 func (s *Server) streamClaims(r *http.Request) (auth.Claims, bool) {
 	if tk := r.URL.Query().Get("ticket"); tk != "" {
