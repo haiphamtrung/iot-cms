@@ -5,6 +5,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/haiphamtrung/iot-cms/api/internal/alert"
 	"github.com/haiphamtrung/iot-cms/api/internal/auth"
+	"github.com/haiphamtrung/iot-cms/api/internal/emqx"
 )
 
 type Server struct {
@@ -24,12 +27,20 @@ type Server struct {
 	hub          *alert.Hub     // SSE bus per tenant
 	sweeper      *alert.Sweeper // scanner offline (SPEC §7) — main Start
 	tickets      *TicketStore   // ticket SSE one-time (SPEC §8)
+	emqx         *emqx.Client   // EMQX 5 management API — kick session khi revoke token; nil = tắt
 }
 
 func NewServer(appDB, ownerDB *sql.DB, jwtSecret []byte, jwtTTL time.Duration, ingestSecret string) *Server {
 	hub := alert.NewHub()
 	sweeper := alert.NewSweeper(ownerDB, appDB).WithHub(hub)
 	return &Server{appDB: appDB, ownerDB: ownerDB, jwtSecret: jwtSecret, jwtTTL: jwtTTL, ingestSecret: ingestSecret, alerts: alert.NewEngine(appDB).WithHub(hub), hub: hub, sweeper: sweeper, tickets: NewTicketStore()}
+}
+
+// WithEMQXAPI gắn client kick-session (SPEC §4: revoke token thì disconnect
+// session qua EMQX API). Optional — không gắn = không kick (chỉ log).
+func (s *Server) WithEMQXAPI(c *emqx.Client) *Server {
+	s.emqx = c
+	return s
 }
 
 // Sweeper trả sweeper offline để main.go chạy nền (Start(ctx)). Nil-check
@@ -335,7 +346,24 @@ func (s *Server) rotateToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "rotate failed")
 		return
 	}
+	// Kick session đang mở của device (SPEC §4): token cũ đã revoked_at,
+	// nhưng EMQX chỉ check authN lúc CONNECT — session cũ vẫn sống. Lỗi
+	// kick KHÔNG fail request: token đã rotate thành công, device sai
+	// credentials ở lần CONNECT kế tiếp; kick thất bại chỉ log.
+	s.kickDeviceSession(r.Context(), id, claims.TenantID)
 	writeJSON(w, http.StatusOK, map[string]any{"token": token})
+}
+
+// kickDeviceSession gọi EMQX API disconnect session theo username
+// convention {tenant_id}:{device_id}. Không có client / EMQX lỗi → chỉ log.
+func (s *Server) kickDeviceSession(ctx context.Context, deviceID, tenantID int64) {
+	if s.emqx == nil {
+		return
+	}
+	username := fmt.Sprintf("%d:%d", tenantID, deviceID)
+	if err := s.emqx.KickByUsername(ctx, username); err != nil {
+		log.Printf("rotate-token: emqx kick %s: %v", username, err)
+	}
 }
 
 func insertDeviceToken(ctx context.Context, q queryer, tenantID, deviceID int64, token string) error {

@@ -58,6 +58,14 @@ Trạng thái: SPEC là nguồn sự thật về hành vi. Code phải khớp SP
   - MQTT authN: EMQX gọi `POST /internal/mqtt-auth` (nội bộ) → Go API verify token → allow/deny.
   - MQTT authZ (ACL): EMQX gọi `POST /internal/mqtt-acl` (nội bộ) → Go API chặn device
     publish/subscribe ngoài topic của chính nó. Chi tiết contract: SPEC §5.
+  - Revoke/rotate token: kick luôn MQTT session đang mở qua EMQX 5 management API
+    (`DELETE /api/v5/clients/{clientid}?kick_by_clientid=true`) — EMQX chỉ check authN
+    lúc CONNECT, session cũ sống tới reconnect. Kick theo username convention
+    `{tenant_id}:{device_id}` (clientid device có thể tùy ý): list clients
+    `like_username` rồi kick từng kết quả exact match. Best-effort: EMQX lỗi/chết
+    chỉ log, không fail request (token đã rotate; device sai credentials ở CONNECT
+    kế tiếp). Bật qua env `EMQX_API_URL` + `EMQX_API_KEY`/`EMQX_API_SECRET`
+    (Basic auth; rỗng URL = tắt kick).
 
 ## 5. API (Phase 1)
 
@@ -78,7 +86,9 @@ Base `/api/v1`. Auth bằng `Authorization: Bearer <JWT>` trừ ghi chú khác.
   offline nếu quá, unknown nếu chưa từng gửi telemetry. Phase 2 rule offline sẽ có cửa sổ per-rule riêng.
 - `PATCH /devices/:id` {name} (admin).
 - `DELETE /devices/:id` (admin).
-- `POST /devices/:id/rotate-token` → {token} (admin, token mới trả 1 lần).
+- `POST /devices/:id/rotate-token` → {token} (admin, token mới trả 1 lần). Hash cũ
+  set `revoked_at`; session MQTT đang mở của device bị kick qua EMQX API (SPEC §4,
+  best-effort — lỗi kick không ảnh hưởng response).
 
 ### Telemetry (device)
 - Device KHÔNG gọi REST để gửi telemetry. Device publish MQTT:
@@ -136,8 +146,9 @@ Rule phân quyền:
   bằng wildcard).
 - Service account Go API (username khác, ví dụ `svc:{tenant_id}`): publish `tenants/{t}/devices/+/cmd`,
   subscribe `tenants/{t}/devices/+/cmd/ack`.
-- ACL deny không tự động invalidate kết nối đang mở; revoke token thì disconnect session
-  qua EMQX API (Phase 2).
+- ACL deny không tự động invalidate kết nối đang mở; revoke/rotate token thì server
+  disconnect session qua EMQX 5 management API (đã implement — chi tiết SPEC §4,
+  best-effort: EMQX lỗi chỉ log).
 
 Topic telemetry: `tenants/{tenant_id}/devices/{device_id}/telemetry`.
 Topic command: `tenants/{tenant_id}/devices/{device_id}/cmd` (API → device),
@@ -221,7 +232,8 @@ ack: `tenants/{tenant_id}/devices/{device_id}/cmd/ack` (device → API).
 - CI: GitHub Actions, service container `timescale/timescaledb`, chạy migrate + test + build.
 - Env config: `DATABASE_URL` (dùng role `iotcms_app`), `MIGRATE_DATABASE_URL` (role `iotcms`
   owner, cho service migrate), `JWT_SECRET`, `APP_DB_PASSWORD`, `MQTT_URL`, `HTTP_ADDR`, `PORT`,
-  `JWT_TTL` (Go duration, mặc định 24h), `INGEST_SHARED_SECRET`.
+  `JWT_TTL` (Go duration, mặc định 24h), `INGEST_SHARED_SECRET`, `EMQX_API_URL` +
+  `EMQX_API_KEY`/`EMQX_API_SECRET` (kick session khi revoke token, SPEC §4/§9).
   `HTTP_ADDR` ưu tiên `PORT` (mặc định `:8080`). `MQTT_URL` là khai báo — v1 Go API
   không connect MQTT trực tiếp (nhận telemetry qua webhook EMQX `/internal/mqtt-ingest`).
   Secret không commit. Template env là `.env.example` ở repo root — docker compose chạy

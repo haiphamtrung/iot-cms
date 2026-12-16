@@ -31,6 +31,7 @@ import (
 
 	"github.com/haiphamtrung/iot-cms/api/internal/auth"
 	"github.com/haiphamtrung/iot-cms/api/internal/db"
+	emqxclient "github.com/haiphamtrung/iot-cms/api/internal/emqx"
 	"github.com/haiphamtrung/iot-cms/api/internal/httpapi"
 
 	_ "github.com/lib/pq"
@@ -1547,6 +1548,72 @@ func TestDeviceCRUDEndToEnd(t *testing.T) {
 	// delete id không tồn tại → 404.
 	if w := deviceReq(t, srv, http.MethodDelete, "/api/v1/devices/99999999", "", adminTok); w.Code != http.StatusNotFound {
 		t.Fatalf("delete missing status = %d, want 404", w.Code)
+	}
+}
+
+// TestRotateTokenKicksEMQXSession: rotate-token phải kick MQTT session đang
+// mở của device qua EMQX management API (SPEC §4) — EMQX chỉ check authN lúc
+// CONNECT, token revoke một mình không giết session cũ. EMQX giả bằng
+// httptest: assert list like_username + kick theo username {t}:{d}. Server
+// EMQX chết (error) KHÔNG được fail request — rotate vẫn 200.
+func TestRotateTokenKicksEMQXSession(t *testing.T) {
+	appDB, ownerDB := startTimescale(t)
+	base := "kick-rotate-" + strings.ToLower(uuid.NewString()[:8])
+	s := seedTenant(t, ownerDB, base) // có sẵn dev-1
+	srv := newTestServer(t, appDB, ownerDB)
+	adminTok := jwtFor(t, s.TenantID, "admin")
+
+	type kickReq struct {
+		method string
+		path   string
+		query  url.Values
+	}
+	var (
+		mu  sync.Mutex
+		got []kickReq
+	)
+	// EMQX management API giả: 1 session username {tenant}:{device}.
+	emqx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		got = append(got, kickReq{r.Method, r.URL.Path, r.URL.Query()})
+		mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v5/clients":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[{"clientid":"cid-1","username":"` + fmt.Sprintf("%d:%d", s.TenantID, s.DeviceID) + `"}]`))
+		case r.Method == http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusBadGateway)
+		}
+	}))
+	defer emqx.Close()
+	srv.WithEMQXAPI(emqxclient.New(emqx.URL, "", ""))
+
+	// Rotate → 200 + EMQX nhận list like_username rồi kick đúng clientid.
+	w := deviceReq(t, srv, http.MethodPost, fmt.Sprintf("/api/v1/devices/%d/rotate-token", s.DeviceID), "", adminTok)
+	if w.Code != http.StatusOK {
+		t.Fatalf("rotate status = %d, want 200 (body %s)", w.Code, w.Body.String())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 2 {
+		t.Fatalf("want 2 request EMQX (list + kick), got %+v", got)
+	}
+	if got[0].method != http.MethodGet || got[0].query.Get("like_username") != fmt.Sprintf("%d:%d", s.TenantID, s.DeviceID) {
+		t.Fatalf("list request %+v", got[0])
+	}
+	if got[1].method != http.MethodDelete || got[1].path != "/api/v5/clients/cid-1" {
+		t.Fatalf("kick request %+v", got[1])
+	}
+
+	// EMQX chết → rotate vẫn 200 (kick là best-effort, SPEC §4).
+	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	dead.Close() // đóng ngay để mọi request fail connection refused
+	srv.WithEMQXAPI(emqxclient.New(dead.URL, "", ""))
+	w = deviceReq(t, srv, http.MethodPost, fmt.Sprintf("/api/v1/devices/%d/rotate-token", s.DeviceID), "", adminTok)
+	if w.Code != http.StatusOK {
+		t.Fatalf("rotate với EMQX chết status = %d, want 200 (kick không được fail request)", w.Code)
 	}
 }
 

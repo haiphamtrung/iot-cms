@@ -46,6 +46,12 @@ services:
       EMQX_NODE__DATA_DIR: /opt/emqx/data/mnesia
       # Render ${INGEST_SHARED_SECRET} trong URL rule engine data bridge.
       INGEST_SHARED_SECRET: ${INGEST_SHARED_SECRET:-changeme-ingest}
+      # API key cho REST management (kick session khi revoke token — SPEC §4).
+      # EMQX 5.x KHÔNG có env bootstrap cho API key — EMQX_API_KEY/SECRET ở
+      # đây là giá trị compose dùng chung với api service (Basic auth). Prod
+      # phải tạo key thật trên dashboard (System → API keys) rồi set cả 2 env.
+      EMQX_API_KEY: ${EMQX_API_KEY:-change-me-emqx-key}
+      EMQX_API_SECRET: ${EMQX_API_SECRET:-change-me-emqx-secret}
     ports:
       - "1883:1883"    # MQTT (bỏ nếu device chỉ vào qua network nội bộ)
       - "8083:8083"    # WebSocket
@@ -85,6 +91,10 @@ services:
       JWT_TTL: ${JWT_TTL:-24h}
       MQTT_URL: ${MQTT_URL:-tcp://emqx:1883}
       INGEST_SHARED_SECRET: ${INGEST_SHARED_SECRET:-changeme-ingest}
+      # Kick MQTT session khi revoke token (SPEC §4); rỗng = tắt kick.
+      EMQX_API_URL: ${EMQX_API_URL:-http://emqx:18083}
+      EMQX_API_KEY: ${EMQX_API_KEY:-change-me-emqx-key}
+      EMQX_API_SECRET: ${EMQX_API_SECRET:-change-me-emqx-secret}
       HTTP_ADDR: ":8080"
     ports:
       - "8080:8080"

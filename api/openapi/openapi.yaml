@@ -94,6 +94,10 @@ paths:
       - { name: id, in: path, required: true, schema: { type: integer } }
     post:
       summary: Rotate device token (admin) — token mới trả đúng 1 lần
+      description: >-
+        Token mới trả đúng 1 lần; hash cũ set revoked_at. Server cũng kick
+        MQTT session đang mở của device qua EMQX 5 management API (SPEC §4) —
+        best-effort: lỗi EMQX chỉ log, response không đổi.
       responses:
         "200":
           description: token mới

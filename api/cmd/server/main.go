@@ -7,6 +7,7 @@ import (
 
 	"github.com/haiphamtrung/iot-cms/api/internal/config"
 	"github.com/haiphamtrung/iot-cms/api/internal/db"
+	emqxclient "github.com/haiphamtrung/iot-cms/api/internal/emqx"
 	"github.com/haiphamtrung/iot-cms/api/internal/httpapi"
 
 	_ "github.com/lib/pq" // driver "postgres"
@@ -32,6 +33,12 @@ func main() {
 		}
 	}
 	srv := httpapi.NewServer(appDB, ownerDB, cfg.JWTSecret, cfg.JWTTTL, cfg.IngestSecret)
+
+	// Kick MQTT session khi revoke token (SPEC §4). EMQX_API_URL rỗng = tắt —
+	// rotate-token vẫn chạy, chỉ không disconnect session cũ.
+	if cfg.EMQXAPIURL != "" {
+		srv.WithEMQXAPI(emqxclient.New(cfg.EMQXAPIURL, cfg.EMQXAPIKey, cfg.EMQXAPISecret))
+	}
 
 	// Offline sweeper (SPEC §7): goroutine nền quét device mất telemetry.
 	sweepCtx, stopSweep := context.WithCancel(context.Background())

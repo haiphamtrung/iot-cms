@@ -4,6 +4,18 @@
 
 ### Added
 
+- **Kick MQTT session khi revoke token (SPEC §4)**: `POST /devices/:id/rotate-token`
+  giờ disconnect session đang mở của device qua EMQX 5 management API
+  (`DELETE /api/v5/clients/{clientid}?kick_by_clientid=true`) — EMQX chỉ check
+  authN lúc CONNECT nên revoke token một mình không giết session cũ.
+  Package mới `api/internal/emqx`: list clients `like_username={tenant_id}:{device_id}`
+  (lọc exact match — prefix match của EMQX không kick nhầm `{t}:{d}` sang `{t}:{d}2`)
+  rồi kick từng clientid. Best-effort: EMQX lỗi/chết chỉ log, response rotate
+  không đổi. Env mới `EMQX_API_URL` + `EMQX_API_KEY`/`EMQX_API_SECRET` (Basic
+  auth; URL rỗng = tắt kick) — compose + .env.example khai báo key/secret
+  dùng chung emqx ↔ api. Test: unit httptest EMQX giả (5 case) + integration
+  TestRotateTokenKicksEMQXSession (assert đúng 2 request EMQX; EMQX chết vẫn 200).
+
 - **Ticket auth SSE (SPEC §8)**: `POST /api/v1/alerts/tickets` (JWT) phát hành
   ticket one-time random 256-bit hex, TTL 30s; `GET /alerts/stream` nhận
   `?ticket=` thay header Bearer (web EventSource không set được header) —

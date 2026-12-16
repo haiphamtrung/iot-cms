@@ -15,6 +15,9 @@ type Config struct {
 	JWTTTL             time.Duration // JWT_TTL, mặc định 24h
 	IngestSecret       string        // shared secret webhook /internal/mqtt-ingest; rỗng = tắt
 	MQTTURL            string        // broker MQTT (SPEC §9); Go API v1 nhận telemetry qua webhook EMQX nên không bắt buộc
+	EMQXAPIURL         string        // EMQX 5 management API (dashboard port); rỗng = tắt kick-session (SPEC §4)
+	EMQXAPIKey         string        // Basic auth key (EMQX API key hoặc dashboard user)
+	EMQXAPISecret      string        // Basic auth secret (EMQX API secret hoặc dashboard password)
 }
 
 func FromEnv() (Config, error) {
@@ -26,6 +29,9 @@ func FromEnv() (Config, error) {
 		JWTTTL:             24 * time.Hour,
 		IngestSecret:       os.Getenv("INGEST_SHARED_SECRET"),
 		MQTTURL:            os.Getenv("MQTT_URL"),
+		EMQXAPIURL:         os.Getenv("EMQX_API_URL"),
+		EMQXAPIKey:         os.Getenv("EMQX_API_KEY"),
+		EMQXAPISecret:      os.Getenv("EMQX_API_SECRET"),
 	}
 	if v := os.Getenv("JWT_TTL"); v != "" {
 		d, err := time.ParseDuration(v)
